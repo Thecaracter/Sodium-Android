@@ -7,7 +7,7 @@ activityCompose = "1.9.2"
 lifecycle = "2.8.5"
 composeBom = "2024.09.00"
 navigationCompose = "2.8.0"
-adaptiveNavigationSuite = "1.3.0"
+adaptiveNavigationSuite = "1.4.0"
 datastorePreferences = "1.1.1"
 
 [libraries]
@@ -22,7 +22,7 @@ androidx-compose-ui = { group = "androidx.compose.ui", name = "ui" }
 androidx-compose-ui-graphics = { group = "androidx.compose.ui", name = "ui-graphics" }
 androidx-compose-material3 = { group = "androidx.compose.material3", name = "material3" }
 androidx-compose-material-icons-extended = { group = "androidx.compose.material", name = "material-icons-extended" }
-androidx-material3-adaptive-navigation-suite = { group = "androidx.compose.material3.adaptive", name = "adaptive-navigation-suite", version.ref = "adaptiveNavigationSuite" }
+androidx-material3-adaptive-navigation-suite = { group = "androidx.compose.material3", name = "material3-adaptive-navigation-suite", version.ref = "adaptiveNavigationSuite" }
 androidx-navigation-compose = { group = "androidx.navigation", name = "navigation-compose", version.ref = "navigationCompose" }
 androidx-datastore-preferences = { group = "androidx.datastore", name = "datastore-preferences", version.ref = "datastorePreferences" }
 junit = { group = "junit", name = "junit", version.ref = "junit" }
