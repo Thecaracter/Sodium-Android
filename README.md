@@ -14,7 +14,7 @@
 
 ## Tech
 
-- Kotlin 2.0.21, AGP 8.5.2, Gradle 8.7, compileSdk/targetSdk 34, minSdk 24
+- Kotlin 2.1.20, AGP 8.6.1, Gradle 8.7, compileSdk/targetSdk 35, minSdk 24
 - Jetpack Compose (BOM 2024.09.00) + Material 3, Navigation Compose, DataStore Preferences
 - MVVM, single Activity, single module (deliberate MVP choice — see below)
 - 26 local unit tests (JUnit4, pure JVM, no Android imports)
@@ -43,7 +43,7 @@ Or download the APK from the [latest release](https://github.com/Thecaracter/Sod
 - No JS dialogs, no file chooser (WebViews are created from the application context).
 - `Divider` in Settings is deprecated in Material 3 1.3.0 (warning only).
 - Single module, manual DI (no Hilt) — a deliberate MVP choice.
-- targetSdk 34 (the edge-to-edge skill recommends 35+; `enableEdgeToEdge()` is used anyway).
+- targetSdk 35.
 
 ## Project structure
 
