@@ -26,6 +26,14 @@ class LazyWebViewRegistry {
 
     private val paused = mutableSetOf<String>()
 
+    /**
+     * Ids that have been active at least once. A WebView counts as
+     * "running" only after its first activation: merely creating it
+     * (request without activate) never resumes it, so [pauseAll] must
+     * not report it as newly paused.
+     */
+    private val everActive = mutableSetOf<String>()
+
     var activeId: String? = null
         private set
 
@@ -52,19 +60,20 @@ class LazyWebViewRegistry {
      * Marks [id] as the active WebView.
      *
      * @return the ids that became paused as a result (the previously active
-     * id, if any and different from [id]). The caller applies `onPause()` to
-     * those and `onResume()` to [id].
+     * id, if any, different from [id], and not already paused). The caller
+     * applies `onPause()` to those and `onResume()` to [id].
      * @throws IllegalArgumentException when [id] was never requested.
      */
     fun activate(id: String, nowMs: Long): Set<String> {
         require(created.contains(id)) { "activate() called for uncreated WebView: $id" }
         val newlyPaused = mutableSetOf<String>()
         val previous = activeId
-        if (previous != null && previous != id) {
+        if (previous != null && previous != id && previous !in paused) {
             paused.add(previous)
             newlyPaused.add(previous)
         }
         activeId = id
+        everActive.add(id)
         paused.remove(id)
         lastUsedMs[id] = nowMs
         return newlyPaused
@@ -74,10 +83,13 @@ class LazyWebViewRegistry {
      * Pauses every created WebView.
      *
      * @return the ids that became paused as a result (i.e. the ones that
-     * were running before this call).
+     * were running before this call: active at least once and not already
+     * paused). A merely-created, never-activated WebView is still marked
+     * paused — it must stay frozen — but it never ran, so it is not
+     * reported as newly paused.
      */
     fun pauseAll(): Set<String> {
-        val newlyPaused = created.filter { it !in paused }.toSet()
+        val newlyPaused = created.filter { it in everActive && it !in paused }.toSet()
         paused.addAll(created)
         return newlyPaused
     }
@@ -98,6 +110,7 @@ class LazyWebViewRegistry {
         created.remove(id)
         lastUsedMs.remove(id)
         paused.remove(id)
+        everActive.remove(id)
         if (activeId == id) activeId = null
     }
 
@@ -106,6 +119,7 @@ class LazyWebViewRegistry {
         created.clear()
         lastUsedMs.clear()
         paused.clear()
+        everActive.clear()
         activeId = null
     }
 
