@@ -24,6 +24,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import id.sodium.android.BuildConfig
 import id.sodium.android.model.Services
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -114,7 +115,7 @@ fun SettingsScreen(
             }
             item {
                 Text("About", style = MaterialTheme.typography.titleMedium)
-                Text("Sodium-Android 0.1.0")
+                Text("Sodium-Android ${BuildConfig.VERSION_NAME}")
                 Text("Unofficial Android client in the spirit of Sodium (multi-service messaging in one place).")
                 Text("Source: github.com/Thecaracter/Sodium-Android")
             }
