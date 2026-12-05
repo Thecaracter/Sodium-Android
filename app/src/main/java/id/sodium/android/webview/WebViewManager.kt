@@ -1,9 +1,11 @@
 package id.sodium.android.webview
 
+import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Looper
+import android.os.SystemClock
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -16,8 +18,34 @@ import id.sodium.android.model.Service
  * Owns one long-lived [WebView] per service (Sodium model: a WebView per
  * service is created once and kept alive).
  *
- * All WebView calls must happen on the main thread; [getOrCreate],
- * [remove] and [destroyAll] enforce this with a check.
+ * v0.2.0 Fase 1 — lazy lifecycle:
+ * - A WebView is created only when its service is first selected
+ *   ([LazyWebViewRegistry]); cold start loads exactly one WebView. Once
+ *   created, a WebView is kept alive across switches, so login sessions
+ *   survive switching — lazy means delayed creation, not destroy-on-switch.
+ * - Only the active WebView runs: [setActive] pauses the previously active
+ *   one (`onPause()`), [pauseAll] pauses everything when the app leaves the
+ *   foreground, [resumeActive] resumes only the active one on return.
+ *   `pauseTimers()` is global to all WebViews, so [applyPauseState] always
+ *   pauses the inactive ones first and resumes the active one last; the
+ *   inactive ones stay frozen through their own `onPause()`.
+ * - The old per-WebView `setInterval(report, 2000)` title poll is gone.
+ *   Title changes are reported by the `MutationObserver` in the active
+ *   WebView (a paused WebView's JS does not run, so inactive services do
+ *   not wake the app), by `WebChromeClient.onReceivedTitle` on navigation,
+ *   and by a one-time [refreshActiveTitle] (via `WebView.title`) when the
+ *   user switches services. Consequence, accepted in the v0.2.0 plan:
+ *   badges for inactive services are no longer updated in real time;
+ *   OS notifications remain the signal for new messages while a service
+ *   is not being viewed.
+ * - [onTrimMemory] evicts inactive WebViews under memory pressure only
+ *   (level `TRIM_MEMORY_MODERATE` or above, oldest-unused first, never the
+ *   active one, never on a timer). Eviction destroys the WebView object
+ *   only: cookies and WebView storage live in the app data directory and
+ *   survive, so an evicted service reloads with its session intact.
+ *
+ * All WebView calls must happen on the main thread; the public methods
+ * enforce this with a check.
  */
 class WebViewManager(context: Context) {
 
@@ -25,14 +53,143 @@ class WebViewManager(context: Context) {
     private val appContext: Context = context.applicationContext
 
     private val webViews = mutableMapOf<String, WebView>()
+    private val titleCallbacks = mutableMapOf<String, (String) -> Unit>()
+    private val registry = LazyWebViewRegistry()
+
+    /** Ids of WebViews that currently exist (created, not yet destroyed). */
+    val createdIds: Set<String>
+        get() = registry.createdIds
+
+    /** Id of the WebView currently shown, or null before the first one is created. */
+    val activeId: String?
+        get() = registry.activeId
 
     fun getOrCreate(service: Service, onTitle: (String) -> Unit): WebView {
         check(Looper.myLooper() == Looper.getMainLooper()) {
             "WebViewManager.getOrCreate must be called on the main thread"
         }
-        webViews[service.id]?.let { return it }
+        titleCallbacks[service.id] = onTitle
+        if (registry.request(service.id, nowMs())) {
+            val webView = createWebView(service, onTitle)
+            webViews[service.id] = webView
+            webView.loadUrl(service.url)
+        }
+        setActive(service.id)
+        return webViews.getValue(service.id)
+    }
 
-        val webView = WebView(appContext).apply {
+    /**
+     * Makes [id] the active (running) WebView, pausing the previously
+     * active one. No-op when no WebView exists for [id] yet — it will be
+     * activated by [getOrCreate] when it is first created.
+     */
+    fun setActive(id: String) {
+        check(Looper.myLooper() == Looper.getMainLooper()) {
+            "WebViewManager.setActive must be called on the main thread"
+        }
+        if (!registry.isCreated(id)) return
+        registry.activate(id, nowMs())
+        applyPauseState()
+        refreshActiveTitle()
+    }
+
+    /** Pauses every WebView (app leaving the foreground). */
+    fun pauseAll() {
+        check(Looper.myLooper() == Looper.getMainLooper()) {
+            "WebViewManager.pauseAll must be called on the main thread"
+        }
+        registry.pauseAll()
+        for (webView in webViews.values) {
+            webView.onPause()
+        }
+        // pauseTimers() is global to all WebViews; one call is enough.
+        webViews.values.firstOrNull()?.pauseTimers()
+    }
+
+    /** Resumes only the active WebView (app returning to the foreground). */
+    fun resumeActive() {
+        check(Looper.myLooper() == Looper.getMainLooper()) {
+            "WebViewManager.resumeActive must be called on the main thread"
+        }
+        val id = registry.resumeActive() ?: return
+        webViews[id]?.let {
+            it.onResume()
+            it.resumeTimers()
+        }
+        refreshActiveTitle()
+    }
+
+    /** Reads the active WebView's current title once and reports it. */
+    fun refreshActiveTitle() {
+        check(Looper.myLooper() == Looper.getMainLooper()) {
+            "WebViewManager.refreshActiveTitle must be called on the main thread"
+        }
+        val id = registry.activeId ?: return
+        val title = webViews[id]?.title?.takeIf { it.isNotEmpty() } ?: return
+        titleCallbacks[id]?.invoke(title)
+    }
+
+    /**
+     * Evicts inactive WebViews under memory pressure, oldest-unused first.
+     * Called from `Application.onTrimMemory`. No-op below
+     * `TRIM_MEMORY_MODERATE`; the active WebView is never evicted.
+     */
+    fun onTrimMemory(level: Int) {
+        check(Looper.myLooper() == Looper.getMainLooper()) {
+            "WebViewManager.onTrimMemory must be called on the main thread"
+        }
+        if (level < ComponentCallbacks2.TRIM_MEMORY_MODERATE) return
+        for (id in registry.evictCandidates(level)) {
+            remove(id)
+        }
+    }
+
+    fun remove(id: String) {
+        check(Looper.myLooper() == Looper.getMainLooper()) {
+            "WebViewManager.remove must be called on the main thread"
+        }
+        val webView = webViews.remove(id) ?: return
+        registry.remove(id)
+        titleCallbacks.remove(id)
+        webView.stopLoading()
+        webView.destroy()
+    }
+
+    fun destroyAll() {
+        check(Looper.myLooper() == Looper.getMainLooper()) {
+            "WebViewManager.destroyAll must be called on the main thread"
+        }
+        val all = webViews.values.toList()
+        webViews.clear()
+        titleCallbacks.clear()
+        registry.clear()
+        for (webView in all) {
+            webView.stopLoading()
+            webView.destroy()
+        }
+    }
+
+    /**
+     * Applies the registry's pause state to the real WebViews: inactive
+     * ones are paused first (their own `onPause()` keeps them frozen), and
+     * the active one is resumed last, which also re-enables the global
+     * timers for it via `resumeTimers()`.
+     */
+    private fun applyPauseState() {
+        val active = registry.activeId
+        for ((id, webView) in webViews) {
+            if (id == active) continue
+            webView.onPause()
+            webView.pauseTimers()
+        }
+        webViews[active]?.let {
+            it.onResume()
+            it.resumeTimers()
+        }
+    }
+
+    private fun createWebView(service: Service, onTitle: (String) -> Unit): WebView {
+        return WebView(appContext).apply {
             settings.apply {
                 javaScriptEnabled = true
                 domStorageEnabled = true
@@ -73,38 +230,24 @@ class WebViewManager(context: Context) {
                 }
             }
         }
-
-        webViews[service.id] = webView
-        webView.loadUrl(service.url)
-        return webView
     }
 
-    fun remove(id: String) {
-        check(Looper.myLooper() == Looper.getMainLooper()) {
-            "WebViewManager.remove must be called on the main thread"
-        }
-        val webView = webViews.remove(id) ?: return
-        webView.stopLoading()
-        webView.destroy()
-    }
-
-    fun destroyAll() {
-        check(Looper.myLooper() == Looper.getMainLooper()) {
-            "WebViewManager.destroyAll must be called on the main thread"
-        }
-        val all = webViews.values.toList()
-        webViews.clear()
-        for (webView in all) {
-            webView.stopLoading()
-            webView.destroy()
-        }
-    }
+    private fun nowMs(): Long = SystemClock.uptimeMillis()
 
     companion object {
         const val DESKTOP_UA =
             "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
 
+        /**
+         * Reports title changes from the active WebView only.
+         *
+         * v0.2.0 Fase 1: the old `setInterval(report, 2000)` poll was removed.
+         * A `MutationObserver` fires only when the title actually changes,
+         * and a paused WebView's JavaScript does not run at all, so inactive
+         * services no longer wake the app every 2 seconds. The title is also
+         * read once on service switch via `WebView.title`.
+         */
         const val TITLE_OBSERVER_JS =
-            """(function(){if(window.__sodiumTitleObserver)return;window.__sodiumTitleObserver=true;var last=document.title;function report(){if(document.title!==last){last=document.title;try{Sodium.onTitle(document.title);}catch(e){}} } new MutationObserver(report).observe(document.querySelector('title')||document.head,{subtree:true,childList:true,characterData:true}); setInterval(report,2000);})();"""
+            """(function(){if(window.__sodiumTitleObserver)return;window.__sodiumTitleObserver=true;var last=document.title;function report(){if(document.title!==last){last=document.title;try{Sodium.onTitle(document.title);}catch(e){}} } new MutationObserver(report).observe(document.querySelector('title')||document.head,{subtree:true,childList:true,characterData:true});})();"""
     }
 }

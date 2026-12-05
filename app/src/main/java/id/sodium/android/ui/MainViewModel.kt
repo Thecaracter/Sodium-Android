@@ -23,11 +23,18 @@ import kotlinx.coroutines.launch
 
 data class MainUiState(
     val enabledServices: List<Service> = Services.defaults,
-    val currentServiceId: String = "whatsapp",
+    val currentServiceId: String = "",
     val unread: Map<String, Int> = emptyMap(),
     val notificationsEnabled: Boolean = true,
     val hasNotificationPermission: Boolean = false,
     val notificationPermissionAsked: Boolean = false,
+    /**
+     * True once the persisted settings (DataStore) have emitted at least
+     * once. False only for the pre-load placeholder state — [ServiceWebViews]
+     * must not create a WebView before this is true, or it would create
+     * the default service instead of the last-used one.
+     */
+    val isReady: Boolean = false,
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -36,7 +43,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val repository = sodiumApplication.settingsRepository
     private val webViewManager = sodiumApplication.webViewManager
 
-    private val currentServiceIdFlow = MutableStateFlow("whatsapp")
+    // Starts empty on purpose: the first combine emission must resolve to
+    // the last-used service from DataStore, not to the "whatsapp" default.
+    // (v0.1.0 started here with "whatsapp", which would create the wrong
+    // WebView first now that creation is lazy — see isReady above.)
+    private val currentServiceIdFlow = MutableStateFlow("")
     private val unreadFlow = MutableStateFlow<Map<String, Int>>(emptyMap())
     private val hasNotificationPermissionFlow = MutableStateFlow(false)
 
@@ -73,6 +84,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             notificationsEnabled = notificationsEnabled,
             hasNotificationPermission = hasNotificationPermission,
             notificationPermissionAsked = notificationPermissionAsked,
+            // This state is built by combine, i.e. after every upstream
+            // flow (including DataStore) has emitted at least once.
+            isReady = true,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -82,6 +96,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         refreshPermission()
+        // Pause all WebViews when the app leaves the foreground; resume
+        // only the active one on return (v0.2.0 Fase 1). The initial
+        // emission is `true`, which is a no-op before any WebView exists.
+        viewModelScope.launch {
+            AppLifecycle.isForeground.collect { isForeground ->
+                if (isForeground) {
+                    webViewManager.resumeActive()
+                } else {
+                    webViewManager.pauseAll()
+                }
+            }
+        }
+    }
+
+    override fun onCleared() {
+        // The ViewModel is cleared only when the Activity is finished
+        // (it survives configuration changes), so this is the right place
+        // to destroy the WebViews v0.1.0 left orphaned in destroyAll().
+        webViewManager.destroyAll()
+        super.onCleared()
     }
 
     fun refreshPermission() {
@@ -98,10 +132,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun selectService(id: String) {
         if (uiState.value.enabledServices.any { it.id == id }) {
             currentServiceIdFlow.value = id
+            // Activate now when the WebView already exists (pauses the
+            // previous one and reads the title once). When it does not
+            // exist yet, getOrCreate() activates it on creation.
+            webViewManager.setActive(id)
             viewModelScope.launch {
                 repository.setLastServiceId(id)
             }
         }
+    }
+
+    /** Pauses every WebView (used when the UI hides them / app backgrounds). */
+    fun pauseAllWebViews() {
+        webViewManager.pauseAll()
+    }
+
+    /** Resumes only the active WebView (used when the UI shows it again). */
+    fun resumeActiveWebView() {
+        webViewManager.resumeActive()
     }
 
     fun toggleService(id: String, enabled: Boolean) {
