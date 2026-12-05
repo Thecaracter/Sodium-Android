@@ -11,7 +11,13 @@ inspired by [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   (`app/build.gradle.kts` is the single source of truth; the Settings
   "About" row now reads `BuildConfig.VERSION_NAME` instead of a hardcoded
   string).
-- CI now also runs `lintDebug` on every PR (`android.yml`).
+- CI now also runs `lintDebug` on every PR (`android.yml`); the lint
+  report is uploaded as an artifact on every run.
+- Fixed 4 pre-existing lint errors in `UnreadNotifier` (surfaced by the
+  new lint step): `createChannel()` is now guarded to API 26+ (it would
+  have crashed on API 24–25), and `notify()` now catches
+  `SecurityException` if the notification permission is revoked
+  mid-flight instead of crashing.
 - Baseline v0.1.0 recorded in `docs/baseline-v0.1.0.md`.
 
 ### Fase 1 — Lazy WebView + lifecycle (v0.2.0)

@@ -5,6 +5,7 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import id.sodium.android.MainActivity
@@ -23,6 +24,9 @@ object UnreadNotifier {
     const val CHANNEL_NAME = "Unread messages"
 
     fun createChannel(context: Context) {
+        // NotificationChannel only exists from API 26 (minSdk is 24);
+        // without this guard the app would crash on older devices.
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val channel = NotificationChannel(
             CHANNEL_ID,
             CHANNEL_NAME,
@@ -70,7 +74,15 @@ object UnreadNotifier {
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setContentIntent(pendingIntent)
             .build()
-        NotificationManagerCompat.from(context).notify(service.id.hashCode(), notification)
+        // The caller checks the POST_NOTIFICATIONS permission first
+        // (MainViewModel.shouldNotify), but the permission can still be
+        // revoked between that check and this call — dropping the
+        // notification is correct, crashing is not.
+        try {
+            NotificationManagerCompat.from(context).notify(service.id.hashCode(), notification)
+        } catch (_: SecurityException) {
+            // Permission revoked mid-flight; ignore.
+        }
     }
 
     fun cancel(context: Context, serviceId: String) {
