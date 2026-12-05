@@ -122,6 +122,18 @@ class LazyWebViewRegistryTest {
     }
 
     @Test
+    fun evictCandidatesNeverIncludePinned() {
+        val registry = LazyWebViewRegistry()
+        registry.request("whatsapp", 100L)
+        registry.request("telegram", 200L)
+        registry.request("x", 300L)
+        registry.activate("whatsapp", 400L)
+        // telegram is pinned: only x may be evicted.
+        assertEquals(listOf("x"), registry.evictCandidates(60, setOf("telegram")))
+        assertEquals(emptyList<String>(), registry.evictCandidates(60, setOf("telegram", "x")))
+    }
+
+    @Test
     fun clearResetsEverything() {
         val registry = LazyWebViewRegistry()
         registry.request("whatsapp", 100L)

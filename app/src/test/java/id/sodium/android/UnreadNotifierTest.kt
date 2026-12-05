@@ -46,4 +46,14 @@ class UnreadNotifierTest {
     fun notifiesFromZero() {
         assertTrue(UnreadNotifier.shouldNotify(0, 1, true, true, true))
     }
+
+    @Test
+    fun noNotifyWhenMuted() {
+        assertFalse(UnreadNotifier.shouldNotify(0, 3, true, true, true, isMuted = true))
+    }
+
+    @Test
+    fun notifiesWhenNotMuted() {
+        assertTrue(UnreadNotifier.shouldNotify(0, 3, true, true, true, isMuted = false))
+    }
 }
