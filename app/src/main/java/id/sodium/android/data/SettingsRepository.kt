@@ -5,9 +5,15 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import id.sodium.android.model.DownloadJson
+import id.sodium.android.model.DownloadRecord
+import id.sodium.android.model.Service
+import id.sodium.android.model.ServiceJson
 import id.sodium.android.model.Services
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -16,16 +22,48 @@ val Context.settingsDataStore: DataStore<Preferences> by preferencesDataStore(
     name = "sodium_settings",
 )
 
+/**
+ * All persisted Sodium settings, in one DataStore.
+ *
+ * Services are stored as one JSON string (`services_json`, see
+ * [ServiceJson]) — the list is the source of truth for order, pin,
+ * enabled and per-service zoom. v0.1.0 only kept an enabled-ids set;
+ * on first read after the upgrade that set is used to seed the list
+ * (a service the user had disabled stays disabled), then the JSON
+ * takes over. A corrupt/empty JSON re-seeds the 5 defaults.
+ */
 class SettingsRepository(private val dataStore: DataStore<Preferences>) {
 
     private object PreferencesKeys {
         val enabledServiceIds = stringSetPreferencesKey("enabled_service_ids")
+        val servicesJson = stringPreferencesKey("services_json")
         val notificationsEnabled = booleanPreferencesKey("notifications_enabled")
         val lastServiceId = stringPreferencesKey("last_service_id")
         val notificationPermissionAsked =
             booleanPreferencesKey("notification_permission_asked")
+        val showNames = booleanPreferencesKey("show_names")
+        val iconSizePx = intPreferencesKey("icon_size_px")
+        val muteUntilMs = longPreferencesKey("mute_until_ms")
+        val pinSalt = stringPreferencesKey("pin_salt")
+        val pinHash = stringPreferencesKey("pin_hash")
+        val downloadsJson = stringPreferencesKey("downloads_json")
     }
 
+    val services: Flow<List<Service>> = dataStore.data.map { preferences ->
+        val storedJson = preferences[PreferencesKeys.servicesJson]
+        if (storedJson != null) {
+            // Stored list wins, even when empty (user deleted everything).
+            ServiceJson.decode(storedJson)
+        } else {
+            // First run after upgrade / fresh install: seed the 5
+            // defaults, honouring the v0.1.0 enabled set if one was stored.
+            val enabledIds = preferences[PreferencesKeys.enabledServiceIds]
+                ?: Services.defaults.map { it.id }.toSet()
+            Services.defaults.map { it.copy(enabled = it.id in enabledIds) }
+        }
+    }
+
+    /** Legacy v0.1.0 enabled set — only used to seed [services] above. */
     val enabledServiceIds: Flow<Set<String>> = dataStore.data.map { preferences ->
         preferences[PreferencesKeys.enabledServiceIds]
             ?: Services.defaults.map { it.id }.toSet()
@@ -43,14 +81,52 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
         preferences[PreferencesKeys.notificationPermissionAsked] ?: false
     }
 
+    /** Desktop `sodium.showNames` — service name under the rail icon. Default off. */
+    val showNames: Flow<Boolean> = dataStore.data.map { preferences ->
+        preferences[PreferencesKeys.showNames] ?: false
+    }
+
+    /** Desktop `sodium.iconSize` — 48 (normal) or 36 (small). Default 48. */
+    val iconSizePx: Flow<Int> = dataStore.data.map { preferences ->
+        preferences[PreferencesKeys.iconSizePx] ?: 48
+    }
+
+    /** Mute deadline epoch-ms (0 = off, Long.MAX_VALUE = until turned off). */
+    val muteUntilMs: Flow<Long> = dataStore.data.map { preferences ->
+        preferences[PreferencesKeys.muteUntilMs] ?: 0L
+    }
+
+    val pinSalt: Flow<String?> = dataStore.data.map { preferences ->
+        preferences[PreferencesKeys.pinSalt]
+    }
+
+    val pinHash: Flow<String?> = dataStore.data.map { preferences ->
+        preferences[PreferencesKeys.pinHash]
+    }
+
+    val downloads: Flow<List<DownloadRecord>> = dataStore.data.map { preferences ->
+        DownloadJson.decode(preferences[PreferencesKeys.downloadsJson])
+    }
+
+    suspend fun saveServices(services: List<Service>) {
+        dataStore.edit { preferences ->
+            preferences[PreferencesKeys.servicesJson] = ServiceJson.encode(services)
+        }
+    }
+
     suspend fun setServiceEnabled(id: String, enabled: Boolean) {
         dataStore.edit { preferences ->
-            val current = preferences[PreferencesKeys.enabledServiceIds]
-                ?: Services.defaults.map { it.id }.toSet()
-            preferences[PreferencesKeys.enabledServiceIds] = if (enabled) {
-                current + id
+            val storedJson = preferences[PreferencesKeys.servicesJson]
+            if (storedJson != null) {
+                val stored = ServiceJson.decode(storedJson)
+                preferences[PreferencesKeys.servicesJson] = ServiceJson.encode(
+                    stored.map { if (it.id == id) it.copy(enabled = enabled) else it },
+                )
             } else {
-                current - id
+                val current = preferences[PreferencesKeys.enabledServiceIds]
+                    ?: Services.defaults.map { it.id }.toSet()
+                preferences[PreferencesKeys.enabledServiceIds] =
+                    if (enabled) current + id else current - id
             }
         }
     }
@@ -61,15 +137,49 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
         }
     }
 
-    suspend fun setLastServiceId(id: String) {
+    suspend fun setLastServiceId(id: String?) {
         dataStore.edit { preferences ->
-            preferences[PreferencesKeys.lastServiceId] = id
+            if (id == null) {
+                preferences.remove(PreferencesKeys.lastServiceId)
+            } else {
+                preferences[PreferencesKeys.lastServiceId] = id
+            }
         }
     }
 
     suspend fun setNotificationPermissionAsked() {
         dataStore.edit { preferences ->
             preferences[PreferencesKeys.notificationPermissionAsked] = true
+        }
+    }
+
+    suspend fun setShowNames(show: Boolean) {
+        dataStore.edit { preferences -> preferences[PreferencesKeys.showNames] = show }
+    }
+
+    suspend fun setIconSizePx(px: Int) {
+        dataStore.edit { preferences -> preferences[PreferencesKeys.iconSizePx] = px }
+    }
+
+    suspend fun setMuteUntilMs(untilMs: Long) {
+        dataStore.edit { preferences -> preferences[PreferencesKeys.muteUntilMs] = untilMs }
+    }
+
+    suspend fun setPin(salt: String?, hash: String?) {
+        dataStore.edit { preferences ->
+            if (salt == null || hash == null) {
+                preferences.remove(PreferencesKeys.pinSalt)
+                preferences.remove(PreferencesKeys.pinHash)
+            } else {
+                preferences[PreferencesKeys.pinSalt] = salt
+                preferences[PreferencesKeys.pinHash] = hash
+            }
+        }
+    }
+
+    suspend fun saveDownloads(records: List<DownloadRecord>) {
+        dataStore.edit { preferences ->
+            preferences[PreferencesKeys.downloadsJson] = DownloadJson.encode(records)
         }
     }
 }

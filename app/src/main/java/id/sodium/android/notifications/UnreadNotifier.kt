@@ -49,9 +49,10 @@ object UnreadNotifier {
         current: Int,
         isBackground: Boolean,
         notificationsEnabled: Boolean,
-        hasPermission: Boolean
+        hasPermission: Boolean,
+        isMuted: Boolean = false,
     ): Boolean =
-        notificationsEnabled && hasPermission && isBackground && current > previous && current > 0
+        notificationsEnabled && hasPermission && isBackground && current > previous && current > 0 && !isMuted
 
     fun notify(context: Context, service: Service, count: Int) {
         val intent = Intent(context, MainActivity::class.java).apply {

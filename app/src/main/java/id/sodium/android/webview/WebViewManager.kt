@@ -56,6 +56,12 @@ class WebViewManager(context: Context) {
     private val titleCallbacks = mutableMapOf<String, (String) -> Unit>()
     private val registry = LazyWebViewRegistry()
 
+    /** Called when a page starts a download (url, guessed file name, content length or -1). */
+    var onDownload: ((url: String, fileName: String, contentLength: Long) -> Unit)? = null
+
+    /** Ids that must never be evicted (pinned services) — set by the ViewModel. */
+    var pinnedIds: Set<String> = emptySet()
+
     /** Ids of WebViews that currently exist (created, not yet destroyed). */
     val createdIds: Set<String>
         get() = registry.createdIds
@@ -139,9 +145,33 @@ class WebViewManager(context: Context) {
             "WebViewManager.onTrimMemory must be called on the main thread"
         }
         if (level < ComponentCallbacks2.TRIM_MEMORY_MODERATE) return
-        for (id in registry.evictCandidates(level)) {
+        for (id in registry.evictCandidates(level, pinnedIds)) {
             remove(id)
         }
+    }
+
+    /** Reloads the active service (topbar reload button, desktop parity). */
+    fun reloadActive() {
+        check(Looper.myLooper() == Looper.getMainLooper()) {
+            "WebViewManager.reloadActive must be called on the main thread"
+        }
+        val id = registry.activeId ?: return
+        webViews[id]?.reload()
+    }
+
+    /**
+     * Sets the active service's zoom (desktop per-service zoom).
+     * Implemented with `WebSettings.textZoom` (percent) — the supported
+     * per-WebView zoom on Android; it scales page text, which is what
+     * the chat services are made of. Applied on creation too, from
+     * [Service.zoom].
+     */
+    fun setZoom(id: String, zoom: Float) {
+        check(Looper.myLooper() == Looper.getMainLooper()) {
+            "WebViewManager.setZoom must be called on the main thread"
+        }
+        val percent = (zoom * 100f).toInt().coerceIn(50, 200)
+        webViews[id]?.settings?.textZoom = percent
     }
 
     fun remove(id: String) {
@@ -197,6 +227,14 @@ class WebViewManager(context: Context) {
                 setSupportMultipleWindows(false)
                 userAgentString = DESKTOP_UA
                 cacheMode = WebSettings.LOAD_DEFAULT
+                // Per-service zoom persisted from the service list.
+                textZoom = (service.zoom * 100f).toInt().coerceIn(50, 200)
+            }
+            setDownloadListener { url, _, contentDisposition, mimeType, contentLength ->
+                // Hand the file to Android's DownloadManager via the
+                // ViewModel; Sodium only records it for the Downloads panel.
+                val fileName = android.webkit.URLUtil.guessFileName(url, contentDisposition, mimeType)
+                onDownload?.invoke(url, fileName, contentLength)
             }
             CookieManager.getInstance().setAcceptCookie(true)
             CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)

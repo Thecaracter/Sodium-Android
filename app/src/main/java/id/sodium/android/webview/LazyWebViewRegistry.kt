@@ -129,12 +129,13 @@ class LazyWebViewRegistry {
      * Empty unless [trimLevel] is at least [TRIM_MEMORY_MODERATE] (the
      * `ComponentCallbacks2.TRIM_MEMORY_MODERATE` value, duplicated here so
      * this class stays free of Android imports). The active WebView is
-     * never a candidate.
+     * never a candidate, and neither is any id in [protectedIds] —
+     * pinned services stay alive for notifications (desktop rule).
      */
-    fun evictCandidates(trimLevel: Int): List<String> {
+    fun evictCandidates(trimLevel: Int, protectedIds: Set<String> = emptySet()): List<String> {
         if (trimLevel < TRIM_MEMORY_MODERATE) return emptyList()
         return lastUsedMs.keys
-            .filter { it != activeId }
+            .filter { it != activeId && it !in protectedIds }
             .sortedBy { lastUsedMs[it] ?: 0L }
     }
 
