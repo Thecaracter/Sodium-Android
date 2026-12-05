@@ -4,7 +4,7 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -116,7 +116,7 @@ fun ServiceTile(
         }
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
-            modifier = Modifier.clickable(onClick = onClick, onLongClick = onLongClick),
+            modifier = Modifier.combinedClickable(onClick = onClick, onLongClick = onLongClick),
         ) {
             Box(
                 modifier = Modifier
@@ -246,7 +246,7 @@ fun SodiumTopBar(
                 Icon(Icons.Default.Inbox, contentDescription = "Notifikasi semua layanan", tint = NaMuted)
             }
             if (uiState.inboxItems.isNotEmpty()) {
-                InboxBadge(uiState.inboxItems.size)
+                InboxBadge(uiState.inboxItems.size, modifier = Modifier.align(Alignment.TopEnd))
             }
         }
         IconButton(onClick = onDownloadsClick, modifier = Modifier.size(30.dp)) {
@@ -260,10 +260,9 @@ fun SodiumTopBar(
 }
 
 @Composable
-fun InboxBadge(count: Int) {
+fun InboxBadge(count: Int, modifier: Modifier = Modifier) {
     Box(
-        modifier = Modifier
-            .align(Alignment.TopEnd)
+        modifier = modifier
             .background(NaBadge, RoundedCornerShape(9.dp))
             .padding(horizontal = 4.dp)
             .height(17.dp),

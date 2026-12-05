@@ -63,6 +63,9 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+/** OutlinedTextField colours in Sodium tokens. Must be @Composable: the
+ *  Material 3 `colors()` factory it calls is @Composable itself. */
+@Composable
 private fun sodiumTextFieldColors() = OutlinedTextFieldDefaults.colors(
     focusedBorderColor = NaAccent,
     unfocusedBorderColor = NaBorderStrong,
