@@ -5,6 +5,67 @@ inspired by [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Parity — tampilan & fitur Sodium desktop (v0.2.0)
+
+- **Tampilan = Obsidian Na, bukan Material 3 biru.** Token warna
+  diambil dari Sodium desktop (`ui/style.css`): dasar `#0E0F12`,
+  chrome `#15171C`, panel `#17191F`, raised `#1F2127`, aksen kuning
+  `#F5C518`, badge merah `#E5484D`. Tidak ada light mode dan tidak ada
+  primary biru lagi — v0.1.0 memakai logika Mamah sendiri
+  (`#1B6EF3`), yang dikoreksi pengguna 2026-12-06.
+- **Navigasi Sodium:** HP = bottom bar 64px, tablet (lebar ≥ 600dp) =
+  rail kiri 76px vertikal seperti desktop. Ikon layanan 48px radius
+  14 di tile warna brand dengan inisial; layanan aktif ditandai pil
+  kuning 4×24 di tepi; badge merah 17px di kanan atas (cap 999,
+  animasi pop saat naik); pin = titik kuning kiri atas; layanan
+  nonaktif redup 0.4; tombol `+` 44px border dashed; gear settings di
+  ujung rail/bar.
+- **Topbar 44px** (chrome, border bawah): reload layanan aktif, nama
+  layanan aktif, kontrol zoom (− 100% +), Mode Senyap, Inbox, Unduhan,
+  Cek update, dan nomor versi. Semua tombol berfungsi nyata.
+- **Welcome screen** seperti desktop (tile Na kuning, "Sodium",
+  tagline, 3 kartu fitur dengan teks yang sama).
+- **Behaviour change:** app tidak lagi otomatis membuka WhatsApp saat
+  pertama dibuka. Layanan terakhir dipakai dipulihkan hanya setelah
+  pengguna pernah memilih satu; kalau belum, tampil Welcome.
+- **Tambah layanan:** picker berisi katalog desktop (31 layanan,
+  nama/URL/warna disalin dari `ui/main.js` CATALOG) + custom URL
+  (nama + `https://…`). Satu layanan bisa ditambah berkali-kali
+  (multi-akun, id `x-2`, nama `WhatsApp 2`), masing-masing dengan
+  WebView/sesi sendiri. Daftar layanan tersimpan di DataStore.
+- **Kelola layanan:** daftar dengan ikon/nama/URL, aktif/nonaktif,
+  pin, duplikat, edit nama/URL (URL berubah = sesi WebView lama
+  dibuang), hapus dua langkah, urutkan naik/turun. **Layanan yang
+  dipin tidak pernah di-evict** saat memori tertekan (aturan desktop).
+- **Zoom per layanan:** kontrol topbar mengikuti langkah desktop
+  (50–200%), tersimpan per layanan, reset ke 100% dari label.
+  Diimplementasikan via `WebSettings.textZoom` (zoom teks halaman).
+- **Mode Senyap:** 30 menit / 1 jam / 2 jam / sampai dimatikan;
+  selama aktif, notifikasi OS tidak dikirim (tombol mute menyala
+  kuning). Status ditampilkan di Settings.
+- **Inbox:** drawer berisi peristiwa unread dari semua layanan
+  (ikon, judul, jumlah, jam); ketuk untuk membuka layanan itu
+  (otomatis ditandai dibaca); tombol "Tandai dibaca".
+- **Unduhan:** `WebView.setDownloadListener` menyerahkan file ke
+  Android DownloadManager (jalur unduhan resmi sistem); Sodium hanya
+  mencatat nama/URL/waktu untuk panel Unduhan, yang bisa membuka
+  folder unduhan sistem.
+- **Kunci PIN (Keamanan):** opsional, minimal 4 angka, disimpan
+  sebagai hash SHA-256 + salt (bukan plaintext). Saat PIN aktif, app
+  meminta PIN saat cold start sebelum menampilkan layanan. Tanpa PIN,
+  perilaku lama tidak berubah.
+- **Tampilan:** tampilkan nama layanan di bawah ikon (default mati,
+  seperti desktop), ukuran ikon 48px/36px.
+- **Data & Tentang:** versi dari `BuildConfig` (0.2.0), tautan kode
+  sumber, "Cek update" membuka halaman releases GitHub di browser
+  (bukan cek update palsu di dalam app).
+- **Yang belum ada (jujur):** split view, AI Agent, Adblock, dan
+  mode notifikasi per layanan (hanya global + Mode Senyap untuk
+  sekarang). Penilaian kelayakan mobile ada di PR.
+- Migrasi: daftar layanan pertama kali di-seed dari 5 layanan v0.1.0
+  dengan menghormati set layanan yang dulu dinonaktifkan; warna
+  brand 5 layanan diselaraskan ke katalog desktop.
+
 ### Fase 0 — Fondasi (v0.2.0)
 
 - Version bump: `versionCode` 1 → 2, `versionName` 0.1.0 → 0.2.0
