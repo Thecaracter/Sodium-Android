@@ -161,7 +161,7 @@ class AgentEngine(
     }
 
     suspend fun loadMemories(): List<MemoryEntry> =
-        AgentMemory.decode(repository.agentMemoriesJson.first())
+        repository.agentMemories.first()
 
     suspend fun deleteMemory(id: String): Boolean {
         val current = loadMemories()
