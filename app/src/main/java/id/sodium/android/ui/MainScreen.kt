@@ -76,6 +76,8 @@ fun MainScreen(
     var showMute by remember { mutableStateOf(false) }
     var showInbox by remember { mutableStateOf(false) }
     var showDownloads by remember { mutableStateOf(false) }
+    var showAgent by remember { mutableStateOf(false) }
+    val agentRunning by viewModel.agentEngine.running.collectAsStateWithLifecycle()
 
     LaunchedEffect(
         uiState.notificationsEnabled,
@@ -122,6 +124,8 @@ fun MainScreen(
             onDownloadsClick = { showDownloads = true },
             onCheckUpdate = { viewModel.openReleasesPage(context) },
             versionName = BuildConfig.VERSION_NAME,
+            onAgentClick = { showAgent = true },
+            agentRunning = agentRunning,
         )
     }
 
@@ -203,6 +207,16 @@ fun MainScreen(
             records = uiState.downloads,
             onDismiss = { showDownloads = false },
             onOpenFolder = { viewModel.openDownloadsFolder(context) },
+        )
+    }
+    if (showAgent) {
+        AgentPanel(
+            viewModel = viewModel,
+            onDismiss = { showAgent = false },
+            onOpenSettings = {
+                showAgent = false
+                goSettings()
+            },
         )
     }
 }

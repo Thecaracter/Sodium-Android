@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Inbox
 import androidx.compose.material.icons.filled.NotificationsOff
@@ -198,6 +199,8 @@ fun SodiumTopBar(
     onDownloadsClick: () -> Unit,
     onCheckUpdate: () -> Unit,
     versionName: String,
+    onAgentClick: () -> Unit = {},
+    agentRunning: Boolean = false,
 ) {
     val current = uiState.currentService
     val zoomPercent = ((current?.zoom ?: 1f) * 100f).toInt()
@@ -256,6 +259,15 @@ fun SodiumTopBar(
         }
         IconButton(onClick = onDownloadsClick, modifier = Modifier.size(30.dp)) {
             Icon(Icons.Default.Download, contentDescription = "Unduhan", tint = NaMuted)
+        }
+        // AI Agent (desktop: lightning button in the topbar). The
+        // parity batch missed this button — it opens the agent panel.
+        IconButton(onClick = onAgentClick, modifier = Modifier.size(30.dp)) {
+            Icon(
+                Icons.Default.Bolt,
+                contentDescription = "Sodium AI Agent",
+                tint = if (agentRunning) NaAccent else NaMuted,
+            )
         }
         TextButton(onClick = onCheckUpdate, modifier = Modifier.height(30.dp)) {
             Text("Cek update", color = NaMuted, fontSize = 12.sp)

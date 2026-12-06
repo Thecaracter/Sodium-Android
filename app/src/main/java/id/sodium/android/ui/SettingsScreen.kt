@@ -32,6 +32,8 @@ import androidx.compose.material3.Divider
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -49,9 +51,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import id.sodium.android.BuildConfig
 import id.sodium.android.model.MuteLogic
 import id.sodium.android.model.Service
@@ -67,6 +71,10 @@ import id.sodium.android.ui.theme.NaOnAccent
 import id.sodium.android.ui.theme.NaPanel
 import id.sodium.android.ui.theme.NaRaised
 import id.sodium.android.ui.theme.NaText
+import id.sodium.android.webview.Adblock
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 /**
  * Settings in Sodium panel style (desktop sections: Layanan, Umum,
@@ -88,6 +96,23 @@ fun SettingsScreen(
     var showPinSetup by remember { mutableStateOf(false) }
     var showMute by remember { mutableStateOf(false) }
     var clearAllConfirming by remember { mutableStateOf(false) }
+    val agentConfig by viewModel.agentConfig.collectAsStateWithLifecycle()
+    val agentModels by viewModel.agentModels.collectAsStateWithLifecycle()
+    val agentModelsError by viewModel.agentModelsError.collectAsStateWithLifecycle()
+    val agentBotName by viewModel.agentBotName.collectAsStateWithLifecycle()
+    val adblockStatus by viewModel.adblockUpdateStatus.collectAsStateWithLifecycle()
+    var apiBaseText by remember(agentConfig.apiBase) { mutableStateOf(agentConfig.apiBase) }
+    var modelText by remember(agentConfig.model) { mutableStateOf(agentConfig.model) }
+    var apiKeyText by remember { mutableStateOf("") }
+    var apiKeyError by remember { mutableStateOf<String?>(null) }
+    var tgTokenText by remember { mutableStateOf("") }
+    var tgTokenError by remember { mutableStateOf<String?>(null) }
+    val switchColors = SwitchDefaults.colors(
+        checkedThumbColor = NaOnAccent,
+        checkedTrackColor = NaAccent,
+        uncheckedThumbColor = NaMuted,
+        uncheckedTrackColor = NaRaised,
+    )
 
     Scaffold(
         topBar = {
@@ -281,6 +306,303 @@ fun SettingsScreen(
             }
             item { Divider(color = NaBorderStrong, modifier = Modifier.padding(vertical = 8.dp)) }
 
+            item { SectionTitle("Adblock") }
+            item {
+                SettingRow(
+                    title = "Adblock YouTube",
+                    subtitle = "Script v${uiState.adblockVersion} · Terakhir diperiksa: " +
+                        if (uiState.adblockLastCheck == 0L) {
+                            "Belum pernah"
+                        } else {
+                            SimpleDateFormat("d MMM yyyy HH:mm", Locale("id")).format(Date(uiState.adblockLastCheck))
+                        },
+                    trailing = {
+                        Switch(
+                            checked = uiState.adblockEnabled,
+                            onCheckedChange = viewModel::setAdblockEnabled,
+                            colors = switchColors,
+                        )
+                    },
+                )
+            }
+            item {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(onClick = { viewModel.checkAdblockUpdate() }) {
+                        Text("Periksa update script", color = NaAccent)
+                    }
+                }
+                if (adblockStatus != null) {
+                    Text(adblockStatus!!, color = NaMuted, fontSize = 12.sp)
+                }
+            }
+            val youTubeServices = uiState.services.filter { Adblock.isYouTubeService(it) }
+            if (youTubeServices.isEmpty()) {
+                item {
+                    Text(
+                        "Tambah layanan YouTube dulu untuk mengaktifkan Adblock per layanan.",
+                        color = NaMuted,
+                        fontSize = 12.sp,
+                    )
+                }
+            } else {
+                items(youTubeServices) { service ->
+                    SettingRow(
+                        title = "Adblock: ${service.name}",
+                        subtitle = "Sembunyikan / percepat iklan YouTube di layanan ini (best-effort)",
+                        trailing = {
+                            Switch(
+                                checked = service.adblock,
+                                onCheckedChange = { viewModel.toggleServiceAdblock(service.id, it) },
+                                colors = switchColors,
+                            )
+                        },
+                    )
+                }
+            }
+            item {
+                Text(
+                    "Best-effort: YouTube sering mengubah iklannya, jadi tidak semua iklan bisa diblokir. Adblock hanya jalan di layanan YouTube yang diaktifkan di atas.",
+                    color = NaMuted,
+                    fontSize = 12.sp,
+                )
+            }
+            item { Divider(color = NaBorderStrong, modifier = Modifier.padding(vertical = 8.dp)) }
+
+            item { SectionTitle("Agent") }
+            item {
+                SettingRow(
+                    title = "Aktifkan Sodium Agent",
+                    subtitle = "Chat AI di dalam app + perintah lewat Telegram",
+                    trailing = {
+                        Switch(
+                            checked = agentConfig.enabled,
+                            onCheckedChange = viewModel::setAgentEnabled,
+                            colors = switchColors,
+                        )
+                    },
+                )
+            }
+            item {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(NaRaised)
+                        .border(1.dp, NaBorderStrong, RoundedCornerShape(12.dp))
+                        .padding(12.dp),
+                ) {
+                    Text("Model AI", color = NaText, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = apiBaseText,
+                        onValueChange = { apiBaseText = it },
+                        placeholder = { Text("API Base URL, mis. https://api.9router.com/v1") },
+                        singleLine = true,
+                        colors = sodiumFieldColors(),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Row {
+                        TextButton(onClick = { viewModel.setAgentApiBase(apiBaseText) }) {
+                            Text("Simpan URL", color = NaAccent)
+                        }
+                    }
+                    OutlinedTextField(
+                        value = apiKeyText,
+                        onValueChange = { apiKeyText = it; apiKeyError = null },
+                        placeholder = {
+                            Text(if (agentConfig.apiKeySet) "API Key tersimpan — isi untuk mengganti" else "API Key")
+                        },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        colors = sodiumFieldColors(),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    if (apiKeyError != null) {
+                        Text(apiKeyError!!, color = NaDangerText, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Row {
+                        TextButton(
+                            onClick = {
+                                if (apiKeyText.isNotBlank()) {
+                                    if (!viewModel.setAgentApiKey(apiKeyText)) {
+                                        apiKeyError = "Gagal mengenkripsi kunci — KeyStore tidak tersedia di perangkat ini."
+                                    } else {
+                                        apiKeyText = ""
+                                    }
+                                }
+                            },
+                        ) { Text("Simpan API Key", color = NaAccent) }
+                    }
+                    Text(
+                        "Kunci disimpan terenkripsi (AndroidKeyStore), tidak pernah tersimpan sebagai teks biasa.",
+                        color = NaMuted,
+                        fontSize = 12.sp,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = modelText,
+                        onValueChange = { modelText = it },
+                        placeholder = { Text("Model, mis. gpt-4o-mini") },
+                        singleLine = true,
+                        colors = sodiumFieldColors(),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Row {
+                        TextButton(onClick = { viewModel.setAgentModel(modelText) }) {
+                            Text("Simpan model", color = NaAccent)
+                        }
+                        TextButton(onClick = { viewModel.fetchAgentModels() }) {
+                            Text("Muat model", color = NaAccent)
+                        }
+                    }
+                    if (agentModelsError != null) {
+                        Text(agentModelsError!!, color = NaDangerText, fontSize = 12.sp)
+                    }
+                    for (model in agentModels) {
+                        TextButton(onClick = { viewModel.setAgentModel(model); modelText = model }) {
+                            Text(model, color = NaText, fontSize = 12.sp)
+                        }
+                    }
+                }
+            }
+            item {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(NaRaised)
+                        .border(1.dp, NaBorderStrong, RoundedCornerShape(12.dp))
+                        .padding(12.dp),
+                ) {
+                    Text("Telegram", color = NaText, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        "Bot menjawab hanya dari satu chat pemilik. Kirim /start ke bot untuk mengikat chat ini.",
+                        color = NaMuted,
+                        fontSize = 12.sp,
+                        modifier = Modifier.padding(top = 4.dp),
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = tgTokenText,
+                        onValueChange = { tgTokenText = it; tgTokenError = null },
+                        placeholder = {
+                            Text(if (agentConfig.tgTokenSet) "Bot token tersimpan — isi untuk mengganti" else "Bot token")
+                        },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        colors = sodiumFieldColors(),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    if (tgTokenError != null) {
+                        Text(tgTokenError!!, color = NaDangerText, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Row {
+                        TextButton(
+                            onClick = {
+                                if (tgTokenText.isNotBlank()) {
+                                    if (!viewModel.setAgentTgToken(tgTokenText)) {
+                                        tgTokenError = "Gagal mengenkripsi token — KeyStore tidak tersedia di perangkat ini."
+                                    } else {
+                                        tgTokenText = ""
+                                    }
+                                }
+                            },
+                        ) { Text("Simpan token", color = NaAccent) }
+                        TextButton(onClick = { viewModel.refreshAgentBotName() }) {
+                            Text("Cek bot", color = NaAccent)
+                        }
+                    }
+                    Text(
+                        "Status: " + when {
+                            agentBotName != null -> "Terhubung $agentBotName"
+                            agentConfig.tgTokenSet -> "Token tersimpan, bot belum dicek"
+                            else -> "Belum diatur"
+                        },
+                        color = NaMuted,
+                        fontSize = 12.sp,
+                    )
+                    Text(
+                        "Chat pemilik: " + (agentConfig.tgChatId?.toString() ?: "Belum terikat"),
+                        color = NaMuted,
+                        fontSize = 12.sp,
+                    )
+                    if (agentConfig.tgChatId != null) {
+                        TextButton(onClick = { viewModel.unbindAgentTelegram() }) {
+                            Text("Putuskan chat pemilik", color = NaDangerText)
+                        }
+                    }
+                    Text(
+                        "Saat app terkunci PIN, perintah Telegram tidak dieksekusi.",
+                        color = NaMuted,
+                        fontSize = 12.sp,
+                    )
+                }
+            }
+            item {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(NaRaised)
+                        .border(1.dp, NaBorderStrong, RoundedCornerShape(12.dp))
+                        .padding(12.dp),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Memori agent", color = NaText, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        Spacer(Modifier.weight(1f))
+                        if (agentConfig.memories.isNotEmpty()) {
+                            TextButton(onClick = { viewModel.clearAgentMemories() }) {
+                                Text("Hapus semua", color = NaDangerText)
+                            }
+                        }
+                    }
+                    Text(
+                        "Fakta yang agent ingat (disimpan lewat tool remember, selalu dengan konfirmasi). Ketuk ikon hapus untuk melupakan satu fakta.",
+                        color = NaMuted,
+                        fontSize = 12.sp,
+                        modifier = Modifier.padding(top = 4.dp),
+                    )
+                    if (agentConfig.memories.isEmpty()) {
+                        Text("Belum ada fakta yang tersimpan.", color = NaMuted, fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
+                    } else {
+                        for (memory in agentConfig.memories) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(top = 8.dp),
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(memory.text, color = NaText, fontSize = 13.sp)
+                                    Text(
+                                        "dari ${memory.source} · " +
+                                            SimpleDateFormat("d MMM yyyy HH:mm", Locale("id")).format(Date(memory.createdMs)),
+                                        color = NaMuted,
+                                        fontSize = 11.sp,
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { viewModel.deleteAgentMemory(memory.id) },
+                                    modifier = Modifier.size(28.dp),
+                                ) {
+                                    Icon(Icons.Default.Delete, contentDescription = "Lupakan", tint = NaMuted, modifier = Modifier.size(18.dp))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            item {
+                Text(
+                    "Belum ada di Android: polling pesanan otomatis 10 menit dan read_sheet (Google Sheets). Tool agent hanya mengakses layanan yang sedang aktif.",
+                    color = NaMuted,
+                    fontSize = 12.sp,
+                )
+            }
+            item { Divider(color = NaBorderStrong, modifier = Modifier.padding(vertical = 8.dp)) }
+
             item { SectionTitle("Data & Tentang") }
             item {
                 SettingRow(
@@ -307,7 +629,7 @@ fun SettingsScreen(
             }
             item {
                 Text(
-                    "Catatan: split view dan AI Agent belum ada di Android — lihat CHANGELOG untuk statusnya.",
+                    "Catatan: split view belum ada di Android; AI Agent dan Adblock YouTube ada di v0.2.0 (lihat CHANGELOG untuk statusnya).",
                     color = NaMuted,
                     fontSize = 12.sp,
                 )
@@ -355,6 +677,17 @@ fun SettingsScreen(
 private fun SectionTitle(text: String) {
     Text(text, color = NaText, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
 }
+
+@Composable
+private fun sodiumFieldColors() = OutlinedTextFieldDefaults.colors(
+    focusedBorderColor = NaAccent,
+    unfocusedBorderColor = NaBorderStrong,
+    focusedTextColor = NaText,
+    unfocusedTextColor = NaText,
+    cursorColor = NaAccent,
+    focusedPlaceholderColor = NaMuted,
+    unfocusedPlaceholderColor = NaMuted,
+)
 
 @Composable
 private fun SettingRow(title: String, subtitle: String, trailing: @Composable () -> Unit) {
