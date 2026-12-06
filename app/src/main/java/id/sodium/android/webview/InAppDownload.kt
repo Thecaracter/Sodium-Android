@@ -118,31 +118,44 @@ object InAppDownload {
         } catch (_: Exception) {
             ""
         }
-        if (segment.isNotBlank()) return sanitiseFileName(decodeComponent(segment))
+        if (segment.isNotBlank()) {
+            val safe = sanitiseFileName(decodeComponent(segment))
+            val ext = extensionForMime(mimeType)
+            // A bare path segment ("dl") gets the MIME extension,
+            // so the file still opens with the right viewer.
+            return if (ext != null && '.' !in safe) "$safe.$ext" else safe
+        }
         val ext = extensionForMime(mimeType)
         return if (ext != null) "unduhan.$ext" else "unduhan"
     }
 
     /**
-     * Strips anything that could escape the downloads folder: path
-     * separators, `..`, control characters; caps the length; never
-     * returns blank or a dot-only name.
+     * Strips anything that could escape the downloads folder or
+     * confuse a viewer: path separators, `..` (any dot sequence is
+     * removed from the stem — only the final extension dot survives),
+     * control characters; caps the length; never returns blank or a
+     * dot-only name.
      */
     fun sanitiseFileName(name: String): String {
-        var clean = name
+        val clean = name
             .replace('\\', '_').replace('/', '_')
             .replace(Regex("[\\u0000-\\u001F\\u007F]"), "")
-            .trim().trim('.').trim()
-        if (clean.isEmpty() || clean == "..") return "unduhan"
-        if (clean.length > 100) {
-            val dot = clean.lastIndexOf('.')
-            clean = if (dot in 1 until clean.length) {
-                clean.take(100 - (clean.length - dot)) + clean.substring(dot)
-            } else {
-                clean.take(100)
-            }
+            .trim()
+        if (clean.isEmpty()) return "unduhan"
+        val dot = clean.lastIndexOf('.')
+        val ext = if (dot > 0 && clean.length - dot in 2..11 &&
+            clean.substring(dot + 1).all { it.isLetterOrDigit() }
+        ) {
+            clean.substring(dot)
+        } else {
+            ""
         }
-        return clean
+        var stem = if (ext.isNotEmpty()) clean.substring(0, dot) else clean
+        stem = stem.replace(".", "").trim().trim('_', ' ')
+        if (stem.isEmpty()) return "unduhan"
+        val combined = stem + ext
+        if (combined.length <= 100) return combined
+        return stem.take((100 - ext.length).coerceAtLeast(1)) + ext
     }
 
     /** First free name in [dir]: `file`, `file (2)`, `file (3)`, … — never overwrites. */
@@ -169,7 +182,7 @@ object InAppDownload {
     fun isAllowedRedirect(fromUrl: String, location: String): Boolean {
         return try {
             val from = URL(fromUrl)
-            val to = URL(URL(from), location) // resolves relative Location headers
+            val to = URL(from, location) // resolves relative Location headers
             if (to.protocol != "https") return false
             val fromHost = from.host.lowercase()
             val toHost = to.host.lowercase()

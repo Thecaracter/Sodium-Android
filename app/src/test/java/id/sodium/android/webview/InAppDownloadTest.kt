@@ -19,12 +19,14 @@ class InAppDownloadTest {
 
     @Test
     fun sanitiseStripsTraversal() {
-        assertEquals("unduhan", InAppDownload.sanitiseFileName("../../etc/passwd"))
+        assertEquals("etc_passwd", InAppDownload.sanitiseFileName("../../etc/passwd"))
         assertEquals("unduhan", InAppDownload.sanitiseFileName(".."))
         assertEquals("unduhan", InAppDownload.sanitiseFileName("   "))
         assertEquals("file.pdf", InAppDownload.sanitiseFileName("file.pdf"))
         assertEquals("a_b_c.txt", InAppDownload.sanitiseFileName("a/b\\c.txt"))
         assertTrue(InAppDownload.sanitiseFileName("x".repeat(200)).length <= 100)
+        // Never leaves a ".." fragment that could confuse a viewer.
+        assertFalse(InAppDownload.sanitiseFileName("../../etc/passwd").contains(".."))
     }
 
     @Test
@@ -54,11 +56,11 @@ class InAppDownloadTest {
             ),
         )
         assertEquals(
-            "unduhan.pdf",
+            "dl.pdf",
             InAppDownload.fileNameFromContentDisposition(null, "https://example.com/dl", "application/pdf"),
         )
         assertEquals(
-            "unduhan",
+            "dl",
             InAppDownload.fileNameFromContentDisposition(null, "https://example.com/dl", null),
         )
     }
