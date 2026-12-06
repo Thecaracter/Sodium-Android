@@ -7,7 +7,7 @@ package id.sodium.android.model
  * Pure Kotlin, no Android imports — unit-testable on the JVM.
  *
  * Format: [{"id":"..","name":"..","url":"..","color":"..",
- * "pinned":false,"enabled":true,"zoom":1.0}, ...]
+ * "pinned":false,"enabled":true,"zoom":1.0,"adblock":false}, ...]
  * Unknown/missing fields fall back to safe defaults; a corrupt store
  * decodes to an empty list and the caller re-seeds the defaults.
  */
@@ -24,6 +24,7 @@ object ServiceJson {
             sb.append(",\"pinned\":").append(s.pinned)
             sb.append(",\"enabled\":").append(s.enabled)
             sb.append(",\"zoom\":").append(s.zoom)
+            sb.append(",\"adblock\":").append(s.adblock)
             sb.append('}')
         }
         sb.append(']')
@@ -50,6 +51,7 @@ object ServiceJson {
                     pinned = boolField(body, "pinned") ?: false,
                     enabled = boolField(body, "enabled") ?: true,
                     zoom = floatField(body, "zoom") ?: 1f,
+                    adblock = boolField(body, "adblock") ?: false,
                 ),
             )
         }

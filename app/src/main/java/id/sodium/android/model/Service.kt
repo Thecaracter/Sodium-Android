@@ -16,6 +16,11 @@ data class Service(
     val pinned: Boolean = false,
     val enabled: Boolean = true,
     val zoom: Float = 1f,
+    /**
+     * Per-service YouTube Adblock opt-in (default off). Effective only
+     * together with the global Adblock switch; see [Adblock].
+     */
+    val adblock: Boolean = false,
 )
 
 object Services {
