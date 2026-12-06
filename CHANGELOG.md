@@ -5,6 +5,69 @@ inspired by [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### AI Agent (2026-12-06) — port desktop `PLAN-AI-AGENT.md` / `agent.rs`
+
+- **Panel agent di dalam app** (tombol petir di topbar, sebelumnya
+  hilang dari batch parity): chat Obsidian Na, riwayat tersimpan
+  lokal, status Berpikir / Mengeksekusi [tool] / Menunggu
+  konfirmasi, kartu konfirmasi Ya–Batalkan, screenshot tampil
+  sebagai thumbnail di chat, tombol Hentikan, Bersihkan riwayat.
+- **LLM milik pengguna:** API key + base URL + model diatur di
+  Pengaturan → Agent (OpenAI-compatible `/chat/completions`,
+  `max_tokens: 2048`, loop tool max 10 langkah, 6 pesan riwayat
+  terakhir — sama seperti desktop). Daftar model dimuat dari
+  `GET {base}/models` (difilter: tanpa embedding/whisper). Kunci
+  disimpan **terenkripsi AndroidKeyStore AES-256-GCM**, tidak
+  pernah plaintext. Tanpa key, panel menampilkan state setup —
+  bukan chat palsu. Tidak ada key yang di-hardcode.
+- **Tool yang jalan (hanya di layanan aktif):**
+  `get_current_url`, `scrape_text`, `scrape_structured`
+  (Shopee/Tokopedia Seller), `navigate` (domain check
+  exact-or-dot-suffix — menutup lubang suffix desktop),
+  `wait_for_element`, `click`, `type_text`, `capture_screenshot`
+  (PNG app-private + thumbnail), `print_page` (PrintManager),
+  `write_file` (hanya `agent-files/`, konfirmasi + tanpa
+  overwrite diam-diam), `read_csv` (termasuk **semicolon**,
+  standar Excel Indonesia), `remember` / `forget_memory`
+  (konfirmasi + provenance sumber/waktu, daftar + hapus di
+  Pengaturan → Agent). Setiap pemanggilan tool dicatat di chat.
+- **Memori:** JSON + index keyword (tanpa SQLite/FTS5 dan tanpa
+  embedding/ONNX di batch ini — dikatakan jujur di
+  `docs/agent-android.md`).
+- **Telegram (opsional):** bot token dienkripsi, polling di
+  foreground service (long-poll 20 dtk). Satu chat pemilik yang
+  terikat saat `/start` pertama; chat lain diabaikan. **Perintah
+  tidak pernah dieksekusi saat app terkunci PIN** (bug desktop
+  yang diperbaiki di sini, bukan diulang). Konfirmasi dua jalur
+  (panel atau YA/TIDAK di Telegram), kedaluwarsa 60 detik.
+  Setelah reboot, buka app sekali untuk melanjutkan polling
+  (tidak ada boot receiver).
+- **Tidak ada di Android:** polling pesanan otomatis 10 menit,
+  `read_sheet` (butuh Google Sheets auth), `list_skills` /
+  `read_skill` (tidak ada skill store di perangkat). Lihat
+  `docs/agent-android.md` untuk tabel lengkap + alasannya.
+- **Keamanan:** tool tidak jalan saat PIN terkunci; `write_file`
+  dan `remember`/`forget_memory` selalu konfirmasi; tidak ada
+  emoji di UI app (boleh di pesan Telegram); PIN tetap tanpa
+  pemulihan kalau lupa.
+
+### Adblock YouTube (2026-12-06) — port `adblock/youtube.js` desktop
+
+- Script desktop v1.1.0 di-port **verbatim** (SHA-256
+  `9af071a83286acdb9dcefa929f7fa6d846a917b2b4a13bd81cd8c568df35cb94`):
+  CSS hide + iklan in-stream diputar mute 16x + klik Skip.
+- Injeksi di `WebViewClient.onPageFinished` (script bundel v1.1.0;
+  script unduhan menimpa bila lebih baru), re-injeksi saat toggle
+  berubah.
+- Aturan efektif: **global ON (Pengaturan → Adblock) DAN
+  per-service opt-in (default off) DAN URL YouTube.** Hanya di
+  layanan YouTube; layanan lain tidak tersentuh.
+- Update script: `adblock/manifest.json` dari repo ini; unduh
+  hanya bila versi lebih baru.
+- **Best-effort, jujur:** YouTube sering mengubah DOM iklannya,
+  jadi tidak semua iklan terblokir. Tidak mengklaim memblokir
+  semua iklan, tidak mengganggu login/playback layanan lain.
+
 ### Perbaikan blocker dari tes HP pengguna (2026-12-06, itel P661N, navigasi 3 tombol)
 
 - **Bottom bar tidak lagi tertutup tombol navigasi sistem.**
