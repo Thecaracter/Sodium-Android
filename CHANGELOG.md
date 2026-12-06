@@ -5,6 +5,37 @@ inspired by [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Auto-update di dalam app (2026-12-06) — tanpa uninstall / install ulang
+
+- **Cek update sungguhan:** tombol "Cek update" di topbar dan di
+  Pengaturan → Data & Tentang kini memanggil GitHub Releases API
+  (termasuk prerelease — v0.1.0 dulu rilis sebagai prerelease),
+  bukan lagi sekadar membuka halaman rilis di browser. Halaman
+  rilis tetap ada sebagai fallback.
+- **Perbandingan versi semver yang benar:** `0.10.0` > `0.2.0`,
+  prerelease < rilis yang sama, prefix `v` diabaikan.
+- **Unduh & pasang:** unduhan memakai DownloadManager (tampil
+  progres + notifikasi, bisa dibatalkan), lalu file diverifikasi
+  sebelum dipasang — ukuran harus cocok dengan asset di API dan
+  nama paket APK harus `id.sodium.android`. Pemasangan dibuka
+  lewat FileProvider + installer sistem; **tidak pernah diam-diam**,
+  Android selalu meminta konfirmasi Anda di layar installer.
+  Update menimpa aplikasi yang ada — **tanpa uninstall, tanpa
+  hapus data** — jadi login dan layanan tetap aman.
+- **Otomatis (default ON):** diperiksa max 1x sehari saat app
+  dibuka, hanya memberi tahu (dialog + titik merah di topbar) bila
+  ada update — tidak pernah memaksa, tidak pernah mengunduh
+  sendiri. Bisa dimatikan di Pengaturan → Data & Tentang.
+- **Izin instal:** bila izin "Instal aplikasi tak dikenal" belum
+  diberikan, app menjelaskan dan membuka halaman pengaturannya;
+  tanpa izin itu update tidak bisa dipasang.
+- **Batas yang jujur:** GitHub API tanpa login dibatasi 60
+  request/jam/IP — bila kena rate limit, app menampilkan "coba
+  lagi nanti" dan tidak mengulang-ulang sendiri. Rilis tanpa asset
+  APK dilaporkan apa adanya. Update Play Store (AppUpdateManager)
+  belum berlaku — baru bisa dipakai bila app sudah ada di Play
+  Store.
+
 ### AI Agent (2026-12-06) — port desktop `PLAN-AI-AGENT.md` / `agent.rs`
 
 - **Panel agent di dalam app** (tombol petir di topbar, sebelumnya
