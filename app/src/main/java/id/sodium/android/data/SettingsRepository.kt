@@ -57,6 +57,11 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
         // nags when up to date, never downloads without a tap.
         val autoUpdateEnabled = booleanPreferencesKey("auto_update_enabled")
         val updateLastCheck = longPreferencesKey("update_last_check")
+        // Temporary downloads (v0.2.0): files live in the app cache
+        // and are auto-deleted after being opened (on next app start)
+        // or after 12 hours. Default ON; the user can keep files by
+        // turning this off (or with "Simpan ke Unduhan").
+        val autoDeleteDownloads = booleanPreferencesKey("auto_delete_downloads")
         // Adblock (desktop: sodium.ytAdblock*). Global default ON like
         // desktop; per-service opt-in lives on Service.adblock.
         val adblockEnabled = booleanPreferencesKey("adblock_enabled")
@@ -178,6 +183,17 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
     /** Epoch-ms of the last update check (manual or automatic). */
     val updateLastCheck: Flow<Long> = dataStore.data.map { preferences ->
         preferences[PreferencesKeys.updateLastCheck] ?: 0L
+    }
+
+    /** "Hapus unduhan otomatis setelah dibuka" — default ON. */
+    val autoDeleteDownloads: Flow<Boolean> = dataStore.data.map { preferences ->
+        preferences[PreferencesKeys.autoDeleteDownloads] ?: true
+    }
+
+    suspend fun setAutoDeleteDownloads(enabled: Boolean) {
+        dataStore.edit { preferences ->
+            preferences[PreferencesKeys.autoDeleteDownloads] = enabled
+        }
     }
 
     suspend fun setAutoUpdateEnabled(enabled: Boolean) {

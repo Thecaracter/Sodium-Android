@@ -626,6 +626,19 @@ fun SettingsScreen(
                 )
             }
             item {
+                SettingRow(
+                    title = "Hapus unduhan otomatis setelah dibuka",
+                    subtitle = "File unduhan itu sementara (cache): terhapus saat app dibuka lagi setelah dipakai, atau setelah 12 jam. Matikan bila ingin file tetap tersimpan — atau pakai \"Simpan ke Unduhan\" di panel Unduhan.",
+                    trailing = {
+                        Switch(
+                            checked = uiState.autoDeleteDownloads,
+                            onCheckedChange = viewModel::setAutoDeleteDownloads,
+                            colors = switchColors,
+                        )
+                    },
+                )
+            }
+            item {
                 // Real in-app update check (v0.2.0): the old button
                 // only opened the releases page in the browser.
                 val statusText = when (val s = updateState) {

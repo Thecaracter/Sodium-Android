@@ -25,6 +25,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
@@ -80,6 +81,22 @@ private fun sodiumTextFieldColors() = OutlinedTextFieldDefaults.colors(
 
 private fun timeText(ms: Long): String =
     SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(ms))
+
+/** Human size: 512 B, 1,2 MB, … (Indonesian decimal comma). */
+private fun formatSize(bytes: Long): String {
+    if (bytes < 0) return "?"
+    if (bytes < 1024) return "$bytes B"
+    val units = arrayOf("KB", "MB", "GB")
+    var value = bytes.toDouble() / 1024.0
+    var unit = 0
+    while (value >= 1024 && unit < units.size - 1) {
+        value /= 1024
+        unit++
+    }
+    val text = if (value >= 100) value.toInt().toString()
+    else String.format(Locale.getDefault(), "%.1f", value).replace('.', ',')
+    return "$text ${units[unit]}"
+}
 
 /** Desktop service picker: catalog grid + custom URL, searchable. */
 @Composable
@@ -344,12 +361,30 @@ fun InboxDialog(
     }
 }
 
-/** Downloads panel (desktop): files handed to DownloadManager. */
+/**
+ * Downloads panel (desktop): files the app pulled straight from the
+ * link itself into the app cache (temporary). Total cache size +
+ * "Hapus semua" on top; per file: progress while downloading, Buka /
+ * Bagikan / Simpan ke Unduhan / Hapus when finished, "Unduh lagi"
+ * when the file is gone (failed, cancelled, or auto-deleted — the
+ * record is kept, so it can always be fetched again). No button here
+ * opens the system Downloads folder: the only way a file becomes
+ * permanent there is the explicit "Simpan ke Unduhan" action.
+ */
 @Composable
 fun DownloadsDialog(
     records: List<DownloadRecord>,
+    totalBytes: Long,
+    notice: String?,
     onDismiss: () -> Unit,
-    onOpenFolder: () -> Unit,
+    onOpen: (DownloadRecord) -> Unit,
+    onShare: (DownloadRecord) -> Unit,
+    onSaveToSystem: (DownloadRecord) -> Unit,
+    onDelete: (DownloadRecord) -> Unit,
+    onCancel: (DownloadRecord) -> Unit,
+    onRedownload: (DownloadRecord) -> Unit,
+    onDeleteAll: () -> Unit,
+    onClearNotice: () -> Unit,
 ) {
     Dialog(onDismissRequest = onDismiss) {
         Box(
@@ -362,7 +397,40 @@ fun DownloadsDialog(
         ) {
             Column {
                 Text("Unduhan", color = NaText, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+                Text(
+                    "File sementara di cache aplikasi — terhapus otomatis setelah dibuka atau setelah 12 jam. Unduh lagi kapan pun dari tautan aslinya.",
+                    color = NaMuted,
+                    fontSize = 12.sp,
+                    modifier = Modifier.padding(top = 4.dp),
+                )
                 Spacer(Modifier.height(12.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        "Total cache: ${formatSize(totalBytes)}",
+                        color = NaMuted,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    if (records.any { it.localPath != null }) {
+                        TextButton(onClick = onDeleteAll) {
+                            Text("Hapus semua", color = NaDangerText, fontSize = 12.sp)
+                        }
+                    }
+                }
+                if (notice != null) {
+                    Text(
+                        notice,
+                        color = NaAccent,
+                        fontSize = 12.sp,
+                        modifier = Modifier.padding(top = 4.dp),
+                    )
+                    Spacer(Modifier.height(4.dp))
+                }
+                Spacer(Modifier.height(8.dp))
                 if (records.isEmpty()) {
                     Text("Belum ada unduhan.", color = NaMuted, fontSize = 13.sp)
                 } else {
@@ -376,11 +444,80 @@ fun DownloadsDialog(
                                     .padding(10.dp),
                             ) {
                                 Text(record.fileName, color = NaText, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text(
-                                    "${record.status} · ${timeText(record.timeMs)}",
-                                    color = NaMuted,
-                                    fontSize = 12.sp,
-                                )
+                                val statusText = when (record.status) {
+                                    "Mengunduh" -> {
+                                        val total = if (record.sizeBytes > 0) " / ${formatSize(record.sizeBytes)}" else ""
+                                        "Mengunduh ${formatSize(record.downloadedBytes)}$total"
+                                    }
+                                    "Selesai" -> "Selesai · ${formatSize(record.sizeBytes)} · ${timeText(record.timeMs)}"
+                                    "Gagal" -> "Gagal${record.error?.let { ": $it" } ?: ""}"
+                                    "Dibatalkan" -> "Dibatalkan"
+                                    "Dihapus" -> "File dihapus (sementara) · ${timeText(record.timeMs)}"
+                                    else -> record.status
+                                }
+                                Text(statusText, color = NaMuted, fontSize = 12.sp)
+                                if (record.isDownloading) {
+                                    Spacer(Modifier.height(6.dp))
+                                    if (record.progress != null) {
+                                        LinearProgressIndicator(
+                                            progress = { record.progress!! },
+                                            modifier = Modifier.fillMaxWidth(),
+                                            color = NaAccent,
+                                            trackColor = NaBorderStrong,
+                                        )
+                                    } else {
+                                        LinearProgressIndicator(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            color = NaAccent,
+                                            trackColor = NaBorderStrong,
+                                        )
+                                    }
+                                }
+                                if (record.isDone && record.deleteAfterUse) {
+                                    Text(
+                                        "Akan dihapus otomatis saat app dibuka lagi.",
+                                        color = NaMuted,
+                                        fontSize = 11.sp,
+                                        modifier = Modifier.padding(top = 4.dp),
+                                    )
+                                }
+                                Spacer(Modifier.height(8.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    when {
+                                        record.isDownloading -> {
+                                            TextButton(onClick = { onCancel(record) }) {
+                                                Text("Batalkan", color = NaDangerText, fontSize = 12.sp)
+                                            }
+                                        }
+                                        record.isDone && record.localPath != null -> {
+                                            TextButton(onClick = { onOpen(record) }) {
+                                                Text("Buka", color = NaAccent, fontSize = 12.sp)
+                                            }
+                                            TextButton(onClick = { onShare(record) }) {
+                                                Text("Bagikan", color = NaText, fontSize = 12.sp)
+                                            }
+                                            TextButton(onClick = { onSaveToSystem(record) }) {
+                                                Text("Simpan ke Unduhan", color = NaText, fontSize = 12.sp)
+                                            }
+                                            TextButton(onClick = { onDelete(record) }) {
+                                                Text("Hapus", color = NaDangerText, fontSize = 12.sp)
+                                            }
+                                        }
+                                        else -> {
+                                            TextButton(onClick = { onRedownload(record) }) {
+                                                Text("Unduh lagi", color = NaAccent, fontSize = 12.sp)
+                                            }
+                                            if (record.localPath == null && record.status != "Dihapus") {
+                                                TextButton(onClick = { onDelete(record) }) {
+                                                    Text("Hapus", color = NaDangerText, fontSize = 12.sp)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             }
                             Spacer(Modifier.height(8.dp))
                         }
@@ -388,7 +525,9 @@ fun DownloadsDialog(
                 }
                 Spacer(Modifier.height(12.dp))
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    TextButton(onClick = onOpenFolder) { Text("Buka folder unduhan", color = NaText) }
+                    if (notice != null) {
+                        TextButton(onClick = onClearNotice) { Text("OK", color = NaText) }
+                    }
                     TextButton(onClick = onDismiss) { Text("Tutup", color = NaAccent) }
                 }
             }

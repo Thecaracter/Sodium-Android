@@ -221,8 +221,20 @@ fun MainScreen(
     if (showDownloads) {
         DownloadsDialog(
             records = uiState.downloads,
-            onDismiss = { showDownloads = false },
-            onOpenFolder = { viewModel.openDownloadsFolder(context) },
+            totalBytes = uiState.downloadStorageBytes,
+            notice = viewModel.downloadNotice.collectAsStateWithLifecycle().value,
+            onDismiss = {
+                showDownloads = false
+                viewModel.markDownloadsSeen()
+            },
+            onOpen = viewModel::openDownload,
+            onShare = viewModel::shareDownload,
+            onSaveToSystem = viewModel::saveDownloadToSystem,
+            onDelete = viewModel::deleteDownload,
+            onCancel = { viewModel.cancelDownload(it.id) },
+            onRedownload = viewModel::redownload,
+            onDeleteAll = viewModel::deleteAllDownloads,
+            onClearNotice = viewModel::clearDownloadNotice,
         )
     }
     if (showAgent) {

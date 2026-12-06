@@ -5,6 +5,48 @@ inspired by [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Unduhan di dalam app — narik langsung dari link (2026-12-06)
+
+- **Unduhan layanan tidak lagi lewat DownloadManager / folder
+  Unduhan sistem.** Kalau layanan (WhatsApp Web, Instagram, Gmail,
+  …) memicu unduhan, Sodium kini menarik file-nya langsung dari
+  link itu sendiri: request GET dengan User-Agent desktop dan cookie
+  sesi WebView + referer, jadi unduhan yang butuh login tidak lagi
+  gagal 403 / jadi halaman login. File di-stream (buffer 8 KB, tidak
+  pernah dimuat utuh ke memori) ke cache aplikasi
+  (`cacheDir/downloads/`), dengan progress di panel Unduhan dan
+  tombol Batalkan (file setengah jalan dihapus).
+- **File itu SEMENTARA, bukan penyimpanan permanen.** File dihapus
+  otomatis setelah dibuka/dibagikan (saat app dibuka lagi — tidak
+  pernah saat viewer eksternal masih membacanya) atau setelah **12
+  jam** (koreksi pengguna 2026-12-06 08:38 WIB: sebelumnya 24 jam di
+  draf, diubah ke 12 jam). Pembersihan juga jalan tiap app dibuka:
+  file yang sudah tidak ada record-nya ikut dihapus. Catatan yang
+  jujur: sistem Android juga bisa membersihkan cache bila storage
+  menipis — record-nya tetap tersimpan, jadi file bisa diunduh lagi.
+- **Siklus yang dimaksud: unduh → pakai → terhapus otomatis →
+  unduh lagi bila perlu**, supaya storage tidak pernah penuh.
+  Record unduhan (URL + nama + MIME) selalu disimpan; cookie TIDAK
+  disimpan jangka panjang — saat "Unduh lagi" ditekan, cookie dibaca
+  ulang dari WebView saat itu juga.
+- **Panel Unduhan** menampilkan total cache yang dipakai, tombol
+  "Hapus semua", dan per file: Buka / Bagikan (langsung dari file
+  cache via FileProvider — tanpa salinan), "Simpan ke Unduhan" (satu-
+  satunya cara file jadi permanen di folder Unduhan sistem, hanya
+  bila pengguna mengetuknya), Hapus, Batalkan saat mengunduh, dan
+  "Unduh lagi" untuk file yang gagal / dibatalkan / sudah dihapus.
+  Tidak ada lagi tombol "Buka folder unduhan". Badge di topbar
+  menunjukkan unduhan aktif + yang selesai dan belum dilihat.
+- **Pengaturan baru:** "Hapus unduhan otomatis setelah dibuka"
+  (Pengaturan → Data & Tentang, default ON) — matikan bila ingin
+  file tetap tersimpan.
+- **Batas yang jujur:** nama file dibersihkan (tanpa `..` / path
+  traversal, maks 100 karakter, tidak pernah menimpa file lama —
+  jadi `file (2).pdf`); redirect hanya diikuti ke host https yang
+  sama / subdomain-nya; unduhan APK update tetap memakai
+  DownloadManager (AppUpdater) — hanya unduhan layanan yang
+  berubah.
+
 ### Auto-update di dalam app (2026-12-06) — tanpa uninstall / install ulang
 
 - **Cek update sungguhan:** tombol "Cek update" di topbar dan di

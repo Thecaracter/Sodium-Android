@@ -3,14 +3,17 @@ package id.sodium.android.ui
 import android.Manifest
 import android.app.Application
 import android.app.DownloadManager
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.provider.MediaStore
 import android.webkit.WebView
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import id.sodium.android.BuildConfig
@@ -33,8 +36,13 @@ import id.sodium.android.update.AppUpdate
 import id.sodium.android.update.AppUpdater
 import id.sodium.android.update.CheckResult
 import id.sodium.android.webview.Adblock
+import id.sodium.android.webview.DownloadOutcome
+import id.sodium.android.webview.InAppDownload
 import id.sodium.android.webview.UnreadParser
+import id.sodium.android.webview.WebDownload
+import id.sodium.android.webview.WebViewManager
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -44,6 +52,9 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 
 /** One unread-message event for the Inbox drawer (desktop parity). */
 data class InboxItem(
@@ -71,11 +82,17 @@ data class MainUiState(
     val unlocked: Boolean = false,
     val inboxItems: List<InboxItem> = emptyList(),
     val downloads: List<DownloadRecord> = emptyList(),
+    /** Active downloads + completed-not-yet-seen, for the topbar badge. */
+    val downloadBadgeCount: Int = 0,
     val adblockEnabled: Boolean = true,
     val adblockVersion: String = "1.1.0",
     val adblockLastCheck: Long = 0L,
     val autoUpdateEnabled: Boolean = true,
     val updateLastCheck: Long = 0L,
+    /** "Hapus unduhan otomatis setelah dibuka" (default ON). */
+    val autoDeleteDownloads: Boolean = true,
+    /** Bytes of cached downloads actually on disk. */
+    val downloadStorageBytes: Long = 0L,
 ) {
     val currentService: Service? get() = enabledServices.find { it.id == currentServiceId }
     val totalUnread: Int get() = unread.values.sum()
@@ -171,6 +188,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val hasNotificationPermissionFlow = MutableStateFlow(false)
     private val unlockedFlow = MutableStateFlow(false)
     private val inboxFlow = MutableStateFlow<List<InboxItem>>(emptyList())
+    /** Completed downloads the user has not seen yet (panel opened = seen). */
+    private val unseenDownloadsFlow = MutableStateFlow(0)
 
     val uiState: StateFlow<MainUiState> = combine(
         repository.services,
@@ -193,6 +212,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         repository.adblockLastCheck,
         repository.autoUpdateEnabled,
         repository.updateLastCheck,
+        unseenDownloadsFlow,
+        repository.autoDeleteDownloads,
     ) { flows ->
         @Suppress("UNCHECKED_CAST")
         val services = flows[0] as List<Service>
@@ -215,6 +236,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val adblockLastCheck = flows[17] as Long
         val autoUpdateEnabled = flows[18] as Boolean
         val updateLastCheck = flows[19] as Long
+        val unseenDownloads = flows[20] as Int
+        val autoDeleteDownloads = flows[21] as Boolean
 
         val enabledServices = services.filter { it.enabled }
         // Only restore the last-used service; never invent one. "" means
@@ -249,6 +272,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             adblockLastCheck = adblockLastCheck,
             autoUpdateEnabled = autoUpdateEnabled,
             updateLastCheck = updateLastCheck,
+            downloadBadgeCount = downloads.count { it.isDownloading } + unseenDownloads,
+            autoDeleteDownloads = autoDeleteDownloads,
+            downloadStorageBytes = id.sodium.android.webview.DownloadCleanup.cachedBytes(downloads),
         )
     }.stateIn(
         scope = viewModelScope,
@@ -259,7 +285,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     init {
         refreshPermission()
         maybeAutoCheckAppUpdate()
-        webViewManager.onDownload = { url, fileName, _ -> onDownloadStarted(url, fileName) }
+        cleanupCachedDownloads()
+        webViewManager.onDownload = { download -> onDownloadStarted(download) }
         viewModelScope.launch {
             AppLifecycle.isForeground.collect { isForeground ->
                 if (isForeground) {
@@ -580,45 +607,383 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    // --- Downloads ---
+    // --- Downloads (in-app direct download, 2026-12-06) ---
+    //
+    // Service downloads are pulled straight from the link by the app
+    // itself — WebView cookies + desktop User-Agent, streamed into
+    // app cache (`cacheDir/downloads/`, temporary). They never go through
+    // DownloadManager or the system Downloads folder anymore; the
+    // ONLY path there is the explicit "Simpan ke Unduhan" action
+    // below. (The auto-update APK still uses DownloadManager, in
+    // AppUpdater — untouched by this change.)
 
-    private fun onDownloadStarted(url: String, fileName: String) {
+    /** Folder for service downloads — the app CACHE, not persistent
+     *  storage: files here are temporary by design (auto-deleted
+     *  after use or after 12 hours). The system may also clear the
+     *  cache when storage runs low; the record survives, so the file
+     *  can always be fetched again with "Unduh lagi". */
+    private fun serviceDownloadsDir(): File {
         val context: Context = getApplication()
-        try {
-            val request = DownloadManager.Request(Uri.parse(url))
-                .setTitle(fileName)
-                .setDescription("Sodium")
-                .setNotificationVisibility(
-                    DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED,
-                )
-                .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName)
-            val manager = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
-            manager.enqueue(request)
-        } catch (_: Exception) {
-            // DownloadManager unavailable (e.g. disabled by the device):
-            // still record the attempt so the panel is honest about it.
+        return File(context.cacheDir, "downloads").apply { mkdirs() }
+    }
+
+    private val downloadJobs = mutableMapOf<String, Job>()
+    private val downloadCancelled = mutableMapOf<String, AtomicBoolean>()
+    private val downloadNoticeFlow = MutableStateFlow<String?>(null)
+    val downloadNotice: StateFlow<String?> = downloadNoticeFlow
+
+    private fun onDownloadStarted(download: WebDownload) {
+        startDownload(download, existing = null)
+    }
+
+    /**
+     * Starts (or restarts) an in-app download. With [existing] set,
+     * the same record is reused — its file was deleted or failed, and
+     * the user tapped "Unduh lagi": the URL + name stay, the file is
+     * fetched again from the original link, and the cookies are
+     * re-read from the WebView cookie store at that moment (never
+     * stored long-term, for security).
+     */
+    private fun startDownload(download: WebDownload, existing: DownloadRecord?) {
+        val record = if (existing != null) {
+            existing.copy(
+                status = "Mengunduh",
+                downloadedBytes = 0L,
+                sizeBytes = download.contentLength,
+                localPath = null,
+                error = null,
+                deleteAfterUse = false,
+                timeMs = System.currentTimeMillis(),
+            )
+        } else {
+            DownloadRecord(
+                id = UUID.randomUUID().toString(),
+                fileName = download.fileName,
+                url = download.url,
+                timeMs = System.currentTimeMillis(),
+                status = "Mengunduh",
+                mimeType = download.mimeType,
+                sizeBytes = download.contentLength,
+            )
         }
-        val record = DownloadRecord(
-            id = System.currentTimeMillis().toString(),
-            fileName = fileName,
-            url = url,
-            timeMs = System.currentTimeMillis(),
-        )
         viewModelScope.launch {
             val current = uiState.value.downloads
-            repository.saveDownloads((listOf(record) + current).take(50))
+            val updated = if (existing != null) {
+                current.map { if (it.id == record.id) record else it }
+            } else {
+                (listOf(record) + current).take(50)
+            }
+            repository.saveDownloads(updated)
+        }
+        val cancelled = AtomicBoolean(false)
+        downloadCancelled[record.id] = cancelled
+        val request = id.sodium.android.webview.DownloadRequest(
+            url = download.url,
+            userAgent = download.userAgent,
+            cookie = download.cookie,
+            referer = download.referer,
+            mimeType = download.mimeType,
+            contentLength = download.contentLength,
+            suggestedName = download.fileName,
+        )
+        val job = viewModelScope.launch(Dispatchers.IO) {
+            var lastPersistMs = 0L
+            val outcome = InAppDownload.download(
+                request = request,
+                destDir = serviceDownloadsDir(),
+                onProgress = { downloaded, total ->
+                    // Persist progress at most every 500 ms — writing
+                    // DataStore on every 8 KB chunk would churn it.
+                    val now = System.currentTimeMillis()
+                    if (now - lastPersistMs >= 500 || downloaded == total) {
+                        lastPersistMs = now
+                        updateDownloadRecord(record.id) {
+                            it.copy(downloadedBytes = downloaded, sizeBytes = total)
+                        }
+                    }
+                },
+                isCancelled = { cancelled.get() },
+            )
+            when (outcome) {
+                is DownloadOutcome.Success -> {
+                    updateDownloadRecord(record.id) {
+                        it.copy(
+                            status = "Selesai",
+                            downloadedBytes = outcome.bytes,
+                            sizeBytes = outcome.bytes,
+                            localPath = outcome.file.absolutePath,
+                        )
+                    }
+                    unseenDownloadsFlow.value = unseenDownloadsFlow.value + 1
+                }
+                is DownloadOutcome.Failed -> {
+                    updateDownloadRecord(record.id) {
+                        it.copy(status = "Gagal", error = outcome.reason)
+                    }
+                }
+                DownloadOutcome.Cancelled -> {
+                    updateDownloadRecord(record.id) { it.copy(status = "Dibatalkan") }
+                }
+            }
+            downloadJobs.remove(record.id)
+            downloadCancelled.remove(record.id)
+        }
+        downloadJobs[record.id] = job
+    }
+
+    /** Record update helper (reads the latest list from uiState). */
+    private fun updateDownloadRecord(id: String, transform: (DownloadRecord) -> DownloadRecord) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val current = uiState.value.downloads
+            repository.saveDownloads(current.map { if (it.id == id) transform(it) else it })
         }
     }
 
-    fun openDownloadsFolder(context: Context) {
-        val intent = Intent(DownloadManager.ACTION_VIEW_DOWNLOADS).apply {
+    /**
+     * App-start cleanup for temporary downloads: delete cached files
+     * that were opened (auto-delete ON) or are older than 12 hours,
+     * plus orphan files with no record, plus records whose file is
+     * already gone. Records are ALWAYS kept (status "Dihapus") so the
+     * file can be fetched again with "Unduh lagi".
+     */
+    private fun cleanupCachedDownloads() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val now = System.currentTimeMillis()
+            val dir = serviceDownloadsDir()
+            val records = try {
+                repository.downloads.first()
+            } catch (_: Exception) {
+                return@launch
+            }
+            val referenced = mutableSetOf<String>()
+            var changed = false
+            val updated = records.map { record ->
+                val path = record.localPath
+                if (path == null) return@map record
+                val file = File(path)
+                referenced.add(file.name)
+                if (!file.exists()) {
+                    changed = true
+                    record.copy(status = "Dihapus", localPath = null, downloadedBytes = 0L)
+                } else if (
+                    id.sodium.android.webview.DownloadCleanup.shouldDelete(
+                        timeMs = record.timeMs,
+                        deleteAfterUse = record.deleteAfterUse,
+                        hasFile = true,
+                        nowMs = now,
+                    )
+                ) {
+                    file.delete()
+                    changed = true
+                    record.copy(status = "Dihapus", localPath = null, downloadedBytes = 0L)
+                } else {
+                    record
+                }
+            }
+            // Orphan files: downloaded but no record points at them.
+            dir.listFiles()?.forEach { file ->
+                if (file.isFile && file.name !in referenced && !file.name.endsWith(".part")) {
+                    file.delete()
+                }
+                if (file.name.endsWith(".part")) file.delete()
+            }
+            if (changed) repository.saveDownloads(updated)
+        }
+    }
+
+    fun setAutoDeleteDownloads(enabled: Boolean) {
+        viewModelScope.launch { repository.setAutoDeleteDownloads(enabled) }
+    }
+
+    /** Opening the Downloads panel marks completed downloads as seen. */
+    fun markDownloadsSeen() {
+        unseenDownloadsFlow.value = 0
+    }
+
+    fun cancelDownload(id: String) {
+        downloadCancelled[id]?.set(true)
+        downloadJobs[id]?.cancel()
+    }
+
+    /** File URI for an app-private download (FileProvider, read-only). */
+    private fun downloadUri(record: DownloadRecord): Uri? {
+        val path = record.localPath ?: return null
+        val file = File(path)
+        if (!file.exists()) return null
+        return try {
+            FileProvider.getUriForFile(
+                getApplication(),
+                "${getApplication<Application>().packageName}.fileprovider",
+                file,
+            )
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun mimeOf(record: DownloadRecord): String =
+        record.mimeType ?: "application/octet-stream"
+
+    /** Buka — open the file in the system viewer for its MIME type.
+     *  Opened straight from the cached file via FileProvider (no
+     *  copy). With auto-delete ON, the file is marked for deletion on
+     *  the next app start — never while the viewer may still be
+     *  reading it. */
+    fun openDownload(record: DownloadRecord) {
+        val uri = downloadUri(record) ?: run {
+            downloadNoticeFlow.value = "File tidak ditemukan di penyimpanan aplikasi."
+            return
+        }
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, mimeOf(record))
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         try {
-            context.startActivity(intent)
+            getApplication<Application>().startActivity(intent)
+            markDeleteAfterUse(record)
         } catch (_: Exception) {
-            // No downloads UI on this device; nothing else to open.
+            downloadNoticeFlow.value = "Tidak ada aplikasi yang bisa membuka file ini."
         }
+    }
+
+    /** Bagikan — share the file via FileProvider, straight from the
+     *  cached file (no copy). Like opening, it marks the file for
+     *  auto-delete on the next app start when auto-delete is ON. */
+    fun shareDownload(record: DownloadRecord) {
+        val uri = downloadUri(record) ?: run {
+            downloadNoticeFlow.value = "File tidak ditemukan di penyimpanan aplikasi."
+            return
+        }
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = mimeOf(record)
+            putExtra(Intent.EXTRA_STREAM, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        try {
+            val chooser = Intent.createChooser(intent, "Bagikan ${record.fileName}").apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            getApplication<Application>().startActivity(chooser)
+            markDeleteAfterUse(record)
+        } catch (_: Exception) {
+            downloadNoticeFlow.value = "Tidak bisa membagikan file ini."
+        }
+    }
+
+    /** Mark a finished file for auto-delete on the next app start. */
+    private fun markDeleteAfterUse(record: DownloadRecord) {
+        if (!uiState.value.autoDeleteDownloads) return
+        updateDownloadRecord(record.id) { it.copy(deleteAfterUse = true) }
+    }
+
+    /**
+     * Unduh lagi — fetch the file again from the original link.
+     * Cookies are re-read from the WebView cookie store right now
+     * (never stored long-term); the same record is reused, so the
+     * cycle is: download → use → auto-delete → download again.
+     */
+    fun redownload(record: DownloadRecord) {
+        val cookie = try {
+            android.webkit.CookieManager.getInstance().getCookie(record.url)
+        } catch (_: Exception) {
+            null
+        }
+        startDownload(
+            WebDownload(
+                url = record.url,
+                fileName = record.fileName,
+                contentDisposition = null,
+                mimeType = record.mimeType,
+                contentLength = -1L,
+                userAgent = WebViewManager.DESKTOP_UA,
+                cookie = cookie,
+                referer = null,
+            ),
+            existing = record,
+        )
+    }
+
+    /**
+     * Simpan ke Unduhan — the ONLY action that copies a file into the
+     * system Downloads folder, and only when the user taps it.
+     * API 29+: MediaStore; older: legacy public Downloads directory.
+     */
+    fun saveDownloadToSystem(record: DownloadRecord) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val path = record.localPath
+            val file = if (path != null) File(path) else null
+            if (file == null || !file.exists()) {
+                downloadNoticeFlow.value = "File tidak ditemukan di penyimpanan aplikasi."
+                return@launch
+            }
+            try {
+                val context: Context = getApplication()
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    val values = ContentValues().apply {
+                        put(MediaStore.Downloads.DISPLAY_NAME, record.fileName)
+                        put(MediaStore.Downloads.MIME_TYPE, mimeOf(record))
+                        put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+                    }
+                    val uri = context.contentResolver.insert(
+                        MediaStore.Downloads.EXTERNAL_CONTENT_URI, values,
+                    ) ?: run {
+                        downloadNoticeFlow.value = "Gagal menyimpan ke folder Unduhan."
+                        return@launch
+                    }
+                    context.contentResolver.openOutputStream(uri)?.use { out ->
+                        file.inputStream().use { it.copyTo(out) }
+                    }
+                } else {
+                    @Suppress("DEPRECATION")
+                    val dest = File(
+                        Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+                        record.fileName,
+                    )
+                    file.inputStream().use { input ->
+                        dest.outputStream().use { input.copyTo(it) }
+                    }
+                }
+                downloadNoticeFlow.value = "Disimpan ke folder Unduhan: ${record.fileName}"
+            } catch (_: Exception) {
+                downloadNoticeFlow.value = "Gagal menyimpan ke folder Unduhan."
+            }
+        }
+    }
+
+    /**
+     * Hapus — delete the cached file. The RECORD is kept (status
+     * "Dihapus") so the file can be fetched again with "Unduh lagi".
+     */
+    fun deleteDownload(record: DownloadRecord) {
+        cancelDownload(record.id)
+        record.localPath?.let { File(it).delete() }
+        updateDownloadRecord(record.id) {
+            it.copy(status = "Dihapus", localPath = null, downloadedBytes = 0L, deleteAfterUse = false)
+        }
+    }
+
+    /** Hapus semua — delete every cached file; records are kept for re-download. */
+    fun deleteAllDownloads() {
+        for (id in downloadJobs.keys.toList()) cancelDownload(id)
+        val dir = serviceDownloadsDir()
+        dir.listFiles()?.forEach { if (it.isFile) it.delete() }
+        viewModelScope.launch {
+            repository.saveDownloads(
+                uiState.value.downloads.map {
+                    if (it.localPath != null) {
+                        it.copy(status = "Dihapus", localPath = null, downloadedBytes = 0L, deleteAfterUse = false)
+                    } else {
+                        it
+                    }
+                },
+            )
+        }
+    }
+
+    fun clearDownloadNotice() {
+        downloadNoticeFlow.value = null
     }
 
     fun openReleasesPage(context: Context) {

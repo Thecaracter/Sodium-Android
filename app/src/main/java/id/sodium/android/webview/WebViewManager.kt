@@ -66,8 +66,8 @@ class WebViewManager(context: Context) {
     private val registry = LazyWebViewRegistry()
     private val servicesById = mutableMapOf<String, Service>()
 
-    /** Called when a page starts a download (url, guessed file name, content length or -1). */
-    var onDownload: ((url: String, fileName: String, contentLength: Long) -> Unit)? = null
+    /** Called when a page starts a download — full session context included. */
+    var onDownload: ((WebDownload) -> Unit)? = null
 
     /** Ids that must never be evicted (pinned services) — set by the ViewModel. */
     var pinnedIds: Set<String> = emptySet()
@@ -351,11 +351,34 @@ class WebViewManager(context: Context) {
                 // Per-service zoom persisted from the service list.
                 textZoom = (service.zoom * 100f).toInt().coerceIn(50, 200)
             }
-            setDownloadListener { url, _, contentDisposition, mimeType, contentLength ->
-                // Hand the file to Android's DownloadManager via the
-                // ViewModel; Sodium only records it for the Downloads panel.
-                val fileName = android.webkit.URLUtil.guessFileName(url, contentDisposition, mimeType)
-                onDownload?.invoke(url, fileName, contentLength)
+            setDownloadListener { url, userAgent, contentDisposition, mimeType, contentLength ->
+                // In-app direct download (2026-12-06): Sodium pulls the
+                // file straight from the link itself, with this WebView's
+                // cookies + desktop User-Agent + referer — a bare request
+                // would fail authenticated downloads (WhatsApp Web,
+                // Instagram, Gmail attachments) with 403 / a login page.
+                // Nothing here goes to DownloadManager or the system
+                // Downloads folder anymore (that stays only for the
+                // auto-update APK, in AppUpdater).
+                val fileName = InAppDownload.fileNameFromContentDisposition(
+                    contentDisposition, url, mimeType,
+                )
+                onDownload?.invoke(
+                    WebDownload(
+                        url = url,
+                        fileName = fileName,
+                        contentDisposition = contentDisposition,
+                        mimeType = mimeType,
+                        contentLength = contentLength,
+                        userAgent = userAgent,
+                        cookie = try {
+                            CookieManager.getInstance().getCookie(url)
+                        } catch (_: Exception) {
+                            null
+                        },
+                        referer = webViews[service.id]?.url,
+                    ),
+                )
             }
             CookieManager.getInstance().setAcceptCookie(true)
             CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)

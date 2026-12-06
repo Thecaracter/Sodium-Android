@@ -1,6 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- FileProvider paths for the auto-update installer: only the
-     app-private Downloads folder, where update APKs are saved. -->
+<!-- FileProvider paths:
+     - external-files-path "downloads": auto-update APKs (AppUpdater).
+     - cache-path "service-downloads": TEMPORARY in-app service
+       downloads (cacheDir/downloads/) — deleted after use or after
+       12 hours, opened/shared straight from here, never copied. -->
 <paths>
     <external-files-path name="downloads" path="Download/" />
+    <cache-path name="service-downloads" path="downloads/" />
 </paths>

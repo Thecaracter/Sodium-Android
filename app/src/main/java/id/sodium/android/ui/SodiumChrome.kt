@@ -258,8 +258,13 @@ fun SodiumTopBar(
                 InboxBadge(uiState.inboxItems.size, modifier = Modifier.align(Alignment.TopEnd))
             }
         }
-        IconButton(onClick = onDownloadsClick, modifier = Modifier.size(30.dp)) {
-            Icon(Icons.Default.Download, contentDescription = "Unduhan", tint = NaMuted)
+        Box {
+            IconButton(onClick = onDownloadsClick, modifier = Modifier.size(30.dp)) {
+                Icon(Icons.Default.Download, contentDescription = "Unduhan", tint = NaMuted)
+            }
+            if (uiState.downloadBadgeCount > 0) {
+                InboxBadge(uiState.downloadBadgeCount, modifier = Modifier.align(Alignment.TopEnd))
+            }
         }
         // AI Agent (desktop: lightning button in the topbar). The
         // parity batch missed this button — it opens the agent panel.
