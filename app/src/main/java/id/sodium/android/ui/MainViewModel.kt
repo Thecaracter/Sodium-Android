@@ -202,7 +202,36 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val id = ServiceJson.nextCopyId(current.map { it.id }.toSet(), service.id)
             val name = ServiceJson.nextCopyName(current.map { it.name }.toSet(), service.name)
             repository.saveServices(current + service.copy(id = id, name = name))
+            repository.setOnboardingCompleted()
             selectService(id)
+        }
+    }
+
+    /** User explicitly skipped the picker ("Lewati") — stay empty, don't re-seed. */
+    fun markOnboardingComplete() {
+        viewModelScope.launch { repository.setOnboardingCompleted() }
+    }
+
+    /**
+     * "Hapus semua layanan" (Manage): remove every service and stay
+     * empty. Android WebViews share one cookie store, so merely
+     * dropping the WebViews would leave logins behind — the cookies
+     * are removed too, making this a real reset. Onboarding is marked
+     * done so a later launch does not re-seed anything.
+     */
+    fun clearAllServices() {
+        for (service in uiState.value.services) {
+            UnreadNotifier.cancel(getApplication(), service.id)
+        }
+        webViewManager.destroyAll()
+        android.webkit.CookieManager.getInstance().removeAllCookies(null)
+        android.webkit.CookieManager.getInstance().flush()
+        currentServiceIdFlow.value = ""
+        inboxFlow.value = emptyList()
+        viewModelScope.launch {
+            repository.saveServices(emptyList())
+            repository.setLastServiceId(null)
+            repository.setOnboardingCompleted()
         }
     }
 

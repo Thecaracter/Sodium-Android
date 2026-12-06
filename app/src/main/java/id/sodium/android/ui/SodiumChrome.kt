@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -203,9 +204,13 @@ fun SodiumTopBar(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(44.dp)
             .background(NaChrome)
             .border(0.dp, NaBorder)
+            // Edge-to-edge: the topbar is the topmost element, so it
+            // takes the status-bar inset itself (same fix family as
+            // the bottom bar / 3-button nav report 2026-12-06).
+            .statusBarsPadding()
+            .height(44.dp)
             .horizontalScroll(rememberScrollState())
             .padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -283,7 +288,7 @@ fun InboxBadge(count: Int, modifier: Modifier = Modifier) {
  * and a hint. Shown when no service is selected (first run).
  */
 @Composable
-fun WelcomeScreen(onAddService: (Service) -> Unit) {
+fun WelcomeScreen(onAddService: (Service) -> Unit, onSkip: () -> Unit = {}) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -342,6 +347,7 @@ fun WelcomeScreen(onAddService: (Service) -> Unit) {
                     showPicker = false
                     onAddService(service)
                 },
+                onSkip = onSkip,
             )
         }
     }

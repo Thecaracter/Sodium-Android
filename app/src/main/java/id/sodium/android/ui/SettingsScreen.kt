@@ -87,6 +87,7 @@ fun SettingsScreen(
     var deleteConfirmId by remember { mutableStateOf<String?>(null) }
     var showPinSetup by remember { mutableStateOf(false) }
     var showMute by remember { mutableStateOf(false) }
+    var clearAllConfirming by remember { mutableStateOf(false) }
 
     Scaffold(
         topBar = {
@@ -136,6 +137,39 @@ fun SettingsScreen(
                         }
                     },
                     deleteConfirming = deleteConfirmId == service.id,
+                )
+            }
+            item { Divider(color = NaBorderStrong, modifier = Modifier.padding(vertical = 8.dp)) }
+
+            // Reset to empty (user request 2026-12-06): a fresh install
+            // starts with zero services, and an existing user can get
+            // back to that state here. Two-step confirm, like delete.
+            // This also clears cookies (all logins), see ViewModel.
+            item {
+                SettingRow(
+                    title = "Hapus semua layanan",
+                    subtitle = if (clearAllConfirming) {
+                        "Ketuk sekali lagi untuk menghapus SEMUA layanan dan keluar dari semua akun."
+                    } else {
+                        "Kosongkan daftar layanan dan keluar dari semua akun"
+                    },
+                    trailing = {
+                        TextButton(
+                            onClick = {
+                                if (clearAllConfirming) {
+                                    clearAllConfirming = false
+                                    viewModel.clearAllServices()
+                                } else {
+                                    clearAllConfirming = true
+                                }
+                            },
+                        ) {
+                            Text(
+                                if (clearAllConfirming) "Ketuk lagi untuk hapus semua" else "Hapus semua",
+                                color = NaDangerText,
+                            )
+                        }
+                    },
                 )
             }
             item { Divider(color = NaBorderStrong, modifier = Modifier.padding(vertical = 8.dp)) }
@@ -288,6 +322,7 @@ fun SettingsScreen(
                 showAdd = false
                 viewModel.addService(service)
             },
+            onSkip = viewModel::markOnboardingComplete,
         )
     }
     if (showMute) {

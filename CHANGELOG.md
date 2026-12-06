@@ -5,6 +5,40 @@ inspired by [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Perbaikan blocker dari tes HP pengguna (2026-12-06, itel P661N, navigasi 3 tombol)
+
+- **Bottom bar tidak lagi tertutup tombol navigasi sistem.**
+  Penyebabnya: `enableEdgeToEdge()` membuat window menggambar di
+  belakang system bar, sementara bottom bar / rail / topbar tidak
+  memakai inset sama sekali — tile bawah (WhatsApp, Telegram,
+  Instagram, Messenger, X, gear) terpotong setengah dan tidak bisa
+  diketuk. Perbaikan: topbar memakai `statusBarsPadding()`,
+  bottom bar HP memakai `navigationBarsPadding()` (di dalam
+  background chrome supaya strip inset tetap berwarna chrome),
+  rail tablet memakai keduanya, dan layar PIN lock juga. Di
+  navigasi gesture, inset-nya 0/kecil sehingga tampilan tidak
+  berubah; di navigasi 3 tombol, bar terangkat penuh di atas
+  tombol sistem. Ini release blocker — jangan rilis tanpa
+  verifikasi di HP 3 tombol.
+- **Fresh install mulai KOSONG — tidak ada layanan bawaan.**
+  Lima layanan v0.1.0 (WhatsApp/Telegram/Instagram/Messenger/X)
+  dulu di-seed otomatis tanpa dipilih pengguna, dan parity
+  mempertahankannya. Sekarang: install baru menampilkan Welcome
+  dan daftar kosong; pengguna menambah sendiri lewat picker
+  (31 katalog + custom URL, ada pencarian dan tombol "Lewati").
+  Flag DataStore baru `onboarding_completed`, diset hanya saat
+  pengguna menambah layanan pertama, mengetuk "Lewati", atau
+  menghapus semua layanan. Migrasi: pengguna v0.1.0 yang sudah
+  pernah memakai app (terdeteksi dari kunci DataStore lama:
+  `enabled_service_ids`, `last_service_id`, atau
+  `notification_permission_asked`) tetap menyimpan 5 layanannya;
+  install yang belum pernah dibuka tidak punya kunci itu dan
+  mulai kosong. Pengguna lama yang mau kosong bisa memakai
+  **"Hapus semua layanan"** baru di Pengaturan → Layanan
+  (konfirmasi dua langkah; ikut menghapus semua cookie sehingga
+  semua akun benar-benar keluar, karena WebView Android berbagi
+  satu cookie store).
+
 ### Parity — tampilan & fitur Sodium desktop (v0.2.0)
 
 - **Tampilan = Obsidian Na, bukan Material 3 biru.** Token warna
@@ -62,9 +96,9 @@ inspired by [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Yang belum ada (jujur):** split view, AI Agent, Adblock, dan
   mode notifikasi per layanan (hanya global + Mode Senyap untuk
   sekarang). Penilaian kelayakan mobile ada di PR.
-- Migrasi: daftar layanan pertama kali di-seed dari 5 layanan v0.1.0
-  dengan menghormati set layanan yang dulu dinonaktifkan; warna
-  brand 5 layanan diselaraskan ke katalog desktop.
+- Migrasi: pengguna v0.1.0 yang sudah pernah memakai app
+  menyimpan 5 layanannya (terdeteksi dari kunci DataStore lama);
+  install baru mulai kosong, lihat bagian blocker di atas.
 
 ### Fase 0 — Fondasi (v0.2.0)
 

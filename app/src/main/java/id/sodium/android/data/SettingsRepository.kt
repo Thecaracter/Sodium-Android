@@ -47,6 +47,15 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
         val pinSalt = stringPreferencesKey("pin_salt")
         val pinHash = stringPreferencesKey("pin_hash")
         val downloadsJson = stringPreferencesKey("downloads_json")
+        /**
+         * Onboarding flag (v0.2.0 fix, user report 2026-12-06): true once
+         * the user has added his first service or explicitly tapped
+         * "Lewati" in the picker. A fresh install must start EMPTY —
+         * the 5 v0.1.0 defaults were seeded without the user choosing
+         * them. Only a v0.1.0 upgrade (legacy signals present, see
+         * [services]) may seed the old 5.
+         */
+        val onboardingCompleted = booleanPreferencesKey("onboarding_completed")
     }
 
     val services: Flow<List<Service>> = dataStore.data.map { preferences ->
@@ -54,13 +63,39 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
         if (storedJson != null) {
             // Stored list wins, even when empty (user deleted everything).
             ServiceJson.decode(storedJson)
-        } else {
-            // First run after upgrade / fresh install: seed the 5
-            // defaults, honouring the v0.1.0 enabled set if one was stored.
+        } else if (preferences[PreferencesKeys.onboardingCompleted] == true) {
+            // User finished onboarding (added a service, skipped, or
+            // cleared all) — stay exactly as he left it: empty.
+            emptyList()
+        } else if (isLegacyV010User(preferences)) {
+            // Upgrade from v0.1.0: that build wrote an enabled-ids set,
+            // a last service, or the notification-permission flag the
+            // first time it ran, so those keys prove a real v0.1.0 user
+            // with sessions worth keeping. Seed the 5 defaults,
+            // honouring the v0.1.0 enabled set if one was stored.
             val enabledIds = preferences[PreferencesKeys.enabledServiceIds]
                 ?: Services.defaults.map { it.id }.toSet()
             Services.defaults.map { it.copy(enabled = it.id in enabledIds) }
+        } else {
+            // Truly fresh install: NO pre-filled services. The user
+            // adds his own via the picker; Welcome shows instead.
+            emptyList()
         }
+    }
+
+    /**
+     * True when this DataStore was written by v0.1.0 (which never wrote
+     * `services_json` or `onboarding_completed`, but did write one of
+     * these three keys on first run). A fresh v0.2.0 install has none
+     * of them, so it starts empty instead of being seeded.
+     */
+    private fun isLegacyV010User(preferences: Preferences): Boolean =
+        preferences[PreferencesKeys.enabledServiceIds] != null ||
+            preferences[PreferencesKeys.lastServiceId] != null ||
+            preferences[PreferencesKeys.notificationPermissionAsked] == true
+
+    val onboardingCompleted: Flow<Boolean> = dataStore.data.map { preferences ->
+        preferences[PreferencesKeys.onboardingCompleted] ?: false
     }
 
     /** Legacy v0.1.0 enabled set — only used to seed [services] above. */
@@ -111,6 +146,13 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
     suspend fun saveServices(services: List<Service>) {
         dataStore.edit { preferences ->
             preferences[PreferencesKeys.servicesJson] = ServiceJson.encode(services)
+        }
+    }
+
+    /** Mark onboarding done: user added a service, skipped, or cleared all. */
+    suspend fun setOnboardingCompleted() {
+        dataStore.edit { preferences ->
+            preferences[PreferencesKeys.onboardingCompleted] = true
         }
     }
 

@@ -11,8 +11,10 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -81,7 +83,11 @@ private fun timeText(ms: Long): String =
 
 /** Desktop service picker: catalog grid + custom URL, searchable. */
 @Composable
-fun AddServiceDialog(onDismiss: () -> Unit, onAdd: (Service) -> Unit) {
+fun AddServiceDialog(
+    onDismiss: () -> Unit,
+    onAdd: (Service) -> Unit,
+    onSkip: () -> Unit = {},
+) {
     var query by remember { mutableStateOf("") }
     var customName by remember { mutableStateOf("") }
     var customUrl by remember { mutableStateOf("") }
@@ -163,7 +169,9 @@ fun AddServiceDialog(onDismiss: () -> Unit, onAdd: (Service) -> Unit) {
                 }
                 Spacer(Modifier.height(12.dp))
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    TextButton(onClick = onDismiss) { Text("Lewati", color = NaText) }
+                    // "Lewati" is a real choice, not just dismiss: it marks
+                    // onboarding done so a fresh install stays empty.
+                    TextButton(onClick = { onSkip(); onDismiss() }) { Text("Lewati", color = NaText) }
                     Spacer(Modifier.width(8.dp))
                     Button(
                         onClick = {
@@ -393,8 +401,14 @@ fun DownloadsDialog(
 fun PinLockScreen(onUnlock: (String) -> Boolean) {
     var pin by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
+    // Full-screen lock screen must also respect the system bars
+    // (edge-to-edge): otherwise the button can sit under 3-button nav.
     Box(
-        modifier = Modifier.fillMaxSize().background(NaBg),
+        modifier = Modifier
+            .fillMaxSize()
+            .background(NaBg)
+            .statusBarsPadding()
+            .navigationBarsPadding(),
         contentAlignment = Alignment.Center,
     ) {
         Column(

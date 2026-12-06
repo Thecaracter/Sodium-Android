@@ -12,8 +12,10 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -177,6 +179,7 @@ fun MainScreen(
                 showAdd = false
                 viewModel.addService(service)
             },
+            onSkip = viewModel::markOnboardingComplete,
         )
     }
     if (showMute) {
@@ -222,7 +225,10 @@ private fun MainNavHost(
                         visible = true,
                     )
                 } else if (uiState.isReady) {
-                    WelcomeScreen(onAddService = viewModel::addService)
+                    WelcomeScreen(
+                        onAddService = viewModel::addService,
+                        onSkip = viewModel::markOnboardingComplete,
+                    )
                 }
             }
             composable("settings") {
@@ -251,6 +257,8 @@ private fun SodiumRail(
             .width(76.dp)
             .fillMaxHeight()
             .background(NaChrome)
+            .statusBarsPadding()
+            .navigationBarsPadding()
             .padding(vertical = 10.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
@@ -299,8 +307,18 @@ private fun SodiumBottomBar(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(64.dp)
             .background(NaChrome)
+            // Release blocker (user report 2026-12-06, itel P661N,
+            // 3-button nav): with enableEdgeToEdge() the window draws
+            // behind the system bars, so without this the bar — and
+            // its tiles — sat under the Android navigation buttons,
+            // cut in half and untappable. navigationBarsPadding lifts
+            // the whole bar above the system navigation, on 3-button
+            // nav and on gesture nav (where the inset is 0 / small).
+            // It sits inside the background so the inset strip keeps
+            // the chrome colour; the 64dp height is the bar itself.
+            .navigationBarsPadding()
+            .height(64.dp)
             .padding(horizontal = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
