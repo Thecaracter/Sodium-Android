@@ -43,9 +43,17 @@ class MainActivity : ComponentActivity() {
         handleIntent(intent)
     }
 
+    override fun onPause() {
+        super.onPause()
+        // v0.2.0 Fase 1: freeze all WebViews while the activity is not
+        // visible (e.g. user opened an external link). Resumed in onResume.
+        viewModel.pauseAllWebViews()
+    }
+
     override fun onResume() {
         super.onResume()
         viewModel.refreshPermission()
+        viewModel.resumeActiveWebView()
     }
 
     private fun handleIntent(intent: Intent?) {

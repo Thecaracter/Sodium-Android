@@ -1,31 +1,41 @@
 package id.sodium.android.ui.theme
 
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 
-private val LightColorScheme = lightColorScheme(
-    primary = SodiumBlue,
-    secondary = SodiumSecondary,
-    tertiary = SodiumTertiary,
-)
-
-private val DarkColorScheme = darkColorScheme(
-    primary = SodiumBlueDark,
-    secondary = SodiumSecondary,
-    tertiary = SodiumTertiary,
+/**
+ * Sodium theme: dark-only Obsidian Na. The `darkTheme` parameter is
+ * intentionally ignored — Sodium desktop has no light mode (decision
+ * 22 Nov 2026 in DESIGN-DIRECTION.md), and the system theme must not
+ * turn the app blue or light.
+ */
+private val SodiumColorScheme = darkColorScheme(
+    primary = NaAccent,
+    onPrimary = NaOnAccent,
+    primaryContainer = NaAccentDim,
+    onPrimaryContainer = NaAccent,
+    secondary = NaMuted,
+    onSecondary = NaText,
+    background = NaBg,
+    onBackground = NaText,
+    surface = NaChrome,
+    onSurface = NaText,
+    surfaceVariant = NaRaised,
+    onSurfaceVariant = NaMuted,
+    surfaceContainer = NaPanel,
+    surfaceContainerHigh = NaRaised,
+    outline = NaBorderStrong,
+    outlineVariant = NaBorder,
+    error = NaDangerText,
+    onError = NaText,
+    errorContainer = NaDangerBg,
 )
 
 @Composable
-fun SodiumTheme(
-    darkTheme: Boolean = isSystemInDarkTheme(),
-    content: @Composable () -> Unit,
-) {
-    val colorScheme = if (darkTheme) DarkColorScheme else LightColorScheme
+fun SodiumTheme(content: @Composable () -> Unit) {
     MaterialTheme(
-        colorScheme = colorScheme,
+        colorScheme = SodiumColorScheme,
         typography = Typography,
         content = content,
     )
