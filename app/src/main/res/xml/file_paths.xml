@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- FileProvider paths for the auto-update installer: only the
+     app-private Downloads folder, where update APKs are saved. -->
+<paths>
+    <external-files-path name="downloads" path="Download/" />
+</paths>

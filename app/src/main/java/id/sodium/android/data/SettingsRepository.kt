@@ -52,6 +52,11 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
         val pinSalt = stringPreferencesKey("pin_salt")
         val pinHash = stringPreferencesKey("pin_hash")
         val downloadsJson = stringPreferencesKey("downloads_json")
+        // Auto-update (v0.2.0): checked at most once a day on app
+        // start, only when the toggle is on (default ON). Never
+        // nags when up to date, never downloads without a tap.
+        val autoUpdateEnabled = booleanPreferencesKey("auto_update_enabled")
+        val updateLastCheck = longPreferencesKey("update_last_check")
         // Adblock (desktop: sodium.ytAdblock*). Global default ON like
         // desktop; per-service opt-in lives on Service.adblock.
         val adblockEnabled = booleanPreferencesKey("adblock_enabled")
@@ -163,6 +168,28 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
 
     val downloads: Flow<List<DownloadRecord>> = dataStore.data.map { preferences ->
         DownloadJson.decode(preferences[PreferencesKeys.downloadsJson])
+    }
+
+    /** "Periksa update otomatis" — default ON. */
+    val autoUpdateEnabled: Flow<Boolean> = dataStore.data.map { preferences ->
+        preferences[PreferencesKeys.autoUpdateEnabled] ?: true
+    }
+
+    /** Epoch-ms of the last update check (manual or automatic). */
+    val updateLastCheck: Flow<Long> = dataStore.data.map { preferences ->
+        preferences[PreferencesKeys.updateLastCheck] ?: 0L
+    }
+
+    suspend fun setAutoUpdateEnabled(enabled: Boolean) {
+        dataStore.edit { preferences ->
+            preferences[PreferencesKeys.autoUpdateEnabled] = enabled
+        }
+    }
+
+    suspend fun setUpdateLastCheck(nowMs: Long) {
+        dataStore.edit { preferences ->
+            preferences[PreferencesKeys.updateLastCheck] = nowMs
+        }
     }
 
     /** Global Adblock switch — default ON, like desktop. */

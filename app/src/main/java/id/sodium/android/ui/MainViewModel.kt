@@ -13,6 +13,7 @@ import android.webkit.WebView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import id.sodium.android.BuildConfig
 import id.sodium.android.SodiumApplication
 import id.sodium.android.agent.AgentEngine
 import id.sodium.android.agent.AgentToolHost
@@ -28,9 +29,13 @@ import id.sodium.android.model.Service
 import id.sodium.android.model.ServiceJson
 import id.sodium.android.notifications.AppLifecycle
 import id.sodium.android.notifications.UnreadNotifier
+import id.sodium.android.update.AppUpdate
+import id.sodium.android.update.AppUpdater
+import id.sodium.android.update.CheckResult
 import id.sodium.android.webview.Adblock
 import id.sodium.android.webview.UnreadParser
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -69,11 +74,34 @@ data class MainUiState(
     val adblockEnabled: Boolean = true,
     val adblockVersion: String = "1.1.0",
     val adblockLastCheck: Long = 0L,
+    val autoUpdateEnabled: Boolean = true,
+    val updateLastCheck: Long = 0L,
 ) {
     val currentService: Service? get() = enabledServices.find { it.id == currentServiceId }
     val totalUnread: Int get() = unread.values.sum()
     /** Locked when a PIN is set and the app has not been unlocked yet (cold start). */
     val isLocked: Boolean get() = pinSet && !unlocked
+}
+
+/** State of the in-app auto-update flow (Settings → Data & Tentang + topbar). */
+sealed interface UpdateState {
+    /** Nothing checked yet, or the user dismissed the result. */
+    data object Idle : UpdateState
+    data object Checking : UpdateState
+    data class UpToDate(val latestVersion: String) : UpdateState
+    data class Available(val release: AppUpdate.ReleaseInfo) : UpdateState
+    data class Failed(val message: String, val rateLimited: Boolean = false) : UpdateState
+    /** Android "install unknown apps" permission is not granted yet. */
+    data class NeedInstallPermission(val release: AppUpdate.ReleaseInfo) : UpdateState
+    data class Downloading(
+        val release: AppUpdate.ReleaseInfo,
+        /** 0..1, or null while the total size is unknown. */
+        val progress: Float?,
+        val downloadedBytes: Long,
+        val totalBytes: Long,
+    ) : UpdateState
+    /** APK downloaded and verified — tap to open the system installer. */
+    data class ReadyToInstall(val release: AppUpdate.ReleaseInfo) : UpdateState
 }
 
 /** Agent settings as shown in Settings → Agent (secrets never leave this as plaintext). */
@@ -130,6 +158,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     /** Last Adblock update check result (shown in Settings → Adblock). */
     val adblockUpdateStatus = MutableStateFlow<String?>(null)
 
+    /** In-app auto-update state (shown in Settings → Data & Tentang + dialog). */
+    val updateState = MutableStateFlow<UpdateState>(UpdateState.Idle)
+
     // Starts empty on purpose: the first combine emission must resolve to
     // the last-used service from DataStore, not to a default. On a fresh
     // install there is no last service, so the current id stays "" and
@@ -160,6 +191,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         repository.adblockEnabled,
         repository.adblockVersion,
         repository.adblockLastCheck,
+        repository.autoUpdateEnabled,
+        repository.updateLastCheck,
     ) { flows ->
         @Suppress("UNCHECKED_CAST")
         val services = flows[0] as List<Service>
@@ -180,6 +213,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val adblockEnabled = flows[15] as Boolean
         val adblockVersion = flows[16] as String
         val adblockLastCheck = flows[17] as Long
+        val autoUpdateEnabled = flows[18] as Boolean
+        val updateLastCheck = flows[19] as Long
 
         val enabledServices = services.filter { it.enabled }
         // Only restore the last-used service; never invent one. "" means
@@ -212,6 +247,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             adblockEnabled = adblockEnabled,
             adblockVersion = adblockVersion,
             adblockLastCheck = adblockLastCheck,
+            autoUpdateEnabled = autoUpdateEnabled,
+            updateLastCheck = updateLastCheck,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -221,6 +258,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         refreshPermission()
+        maybeAutoCheckAppUpdate()
         webViewManager.onDownload = { url, fileName, _ -> onDownloadStarted(url, fileName) }
         viewModelScope.launch {
             AppLifecycle.isForeground.collect { isForeground ->
@@ -746,6 +784,176 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             } catch (_: Exception) {
                 adblockUpdateStatus.value = "Gagal memeriksa update adblock — periksa koneksi internet."
             }
+        }
+    }
+
+    // --- In-app auto-update (GitHub Releases, no Play Store yet) ---
+
+    /**
+     * Manual check (Settings → Data & Tentang, topbar "Cek update"):
+     * always shows the result. Automatic checks are silent unless an
+     * update IS available — never nag when up to date, never force
+     * an update, never download without the user tapping download.
+     */
+    fun checkAppUpdate() {
+        if (updateState.value is UpdateState.Checking ||
+            updateState.value is UpdateState.Downloading
+        ) return
+        viewModelScope.launch(Dispatchers.IO) { runUpdateCheck(silent = false) }
+    }
+
+    /** Once-a-day automatic check on app start (default ON). */
+    fun maybeAutoCheckAppUpdate() {
+        viewModelScope.launch {
+            val enabled = try {
+                repository.autoUpdateEnabled.first()
+            } catch (_: Exception) {
+                return@launch
+            }
+            val lastCheck = try {
+                repository.updateLastCheck.first()
+            } catch (_: Exception) {
+                0L
+            }
+            if (!AppUpdate.shouldAutoCheck(enabled, lastCheck, System.currentTimeMillis())) return@launch
+            withContext(Dispatchers.IO) { runUpdateCheck(silent = true) }
+        }
+    }
+
+    private suspend fun runUpdateCheck(silent: Boolean) {
+        if (!silent) updateState.value = UpdateState.Checking
+        val result = AppUpdater.check(currentVersion = BuildConfig.VERSION_NAME)
+        repository.setUpdateLastCheck(System.currentTimeMillis())
+        updateState.value = when (result) {
+            is CheckResult.Available -> UpdateState.Available(result.latest)
+            is CheckResult.UpToDate ->
+                if (silent) UpdateState.Idle else UpdateState.UpToDate(result.latest.displayVersion)
+            CheckResult.NoReleases ->
+                if (silent) UpdateState.Idle
+                else UpdateState.Failed("Rilis ini tidak ada APK — lihat halaman rilis GitHub.")
+            CheckResult.RateLimited ->
+                if (silent) UpdateState.Idle
+                else UpdateState.Failed(
+                    "GitHub membatasi permintaan (rate limit) — coba lagi nanti.",
+                    rateLimited = true,
+                )
+            is CheckResult.Failed ->
+                if (silent) UpdateState.Idle else UpdateState.Failed(result.message)
+        }
+    }
+
+    fun setAutoUpdateEnabled(enabled: Boolean) {
+        viewModelScope.launch { repository.setAutoUpdateEnabled(enabled) }
+    }
+
+    fun dismissUpdate() {
+        updateState.value = UpdateState.Idle
+    }
+
+    /**
+     * Download the available update with DownloadManager, then
+     * verify it (size + package name) before offering install.
+     * If the system "install unknown apps" permission is missing,
+     * the state explains it and offers the settings page instead —
+     * the user grants it there, Android does not allow asking
+     * silently from the app.
+     */
+    fun downloadAppUpdate() {
+        val release = when (val state = updateState.value) {
+            is UpdateState.Available -> state.release
+            is UpdateState.NeedInstallPermission -> state.release
+            else -> return
+        }
+        if (!AppUpdater.canRequestInstalls(getApplication())) {
+            updateState.value = UpdateState.NeedInstallPermission(release)
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val context: Context = getApplication()
+            val downloadId = AppUpdater.enqueueDownload(context, release)
+            if (downloadId == -1L) {
+                updateState.value = UpdateState.Failed(
+                    "Gagal memulai unduhan — periksa DownloadManager di perangkat ini.",
+                )
+                return@launch
+            }
+            updateDownloadId = downloadId
+            while (true) {
+                val progress = AppUpdater.queryDownload(context, downloadId)
+                if (progress == null) {
+                    updateState.value = UpdateState.Failed("Unduhan hilang — coba lagi.")
+                    return@launch
+                }
+                when (progress.status) {
+                    DownloadManager.STATUS_SUCCESSFUL -> {
+                        updateState.value = if (AppUpdater.verifyDownload(context, release)) {
+                            UpdateState.ReadyToInstall(release)
+                        } else {
+                            UpdateState.Failed(
+                                "File update tidak lolos verifikasi (ukuran / paket tidak cocok) — tidak dipasang.",
+                            )
+                        }
+                        return@launch
+                    }
+                    DownloadManager.STATUS_FAILED -> {
+                        updateState.value = UpdateState.Failed("Unduhan gagal — periksa koneksi internet.")
+                        return@launch
+                    }
+                    else -> {
+                        updateState.value = UpdateState.Downloading(
+                            release = release,
+                            progress = progress.fraction,
+                            downloadedBytes = progress.bytesSoFar,
+                            totalBytes = progress.bytesTotal,
+                        )
+                    }
+                }
+                delay(500)
+            }
+        }
+    }
+
+    /** DownloadManager id of the in-progress update download (-1 = none). */
+    private var updateDownloadId: Long = -1L
+
+    fun cancelUpdateDownload() {
+        if (updateDownloadId != -1L) {
+            try {
+                val manager = getApplication<Application>()
+                    .getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+                manager.remove(updateDownloadId)
+            } catch (_: Exception) {
+                // Nothing to cancel; the download may already be gone.
+            }
+            updateDownloadId = -1L
+        }
+        updateState.value = UpdateState.Idle
+    }
+
+    /** Open the system installer for the verified APK (user confirms there). */
+    fun startAppUpdateInstall() {
+        val state = updateState.value as? UpdateState.ReadyToInstall ?: return
+        val intent = AppUpdater.installIntent(getApplication(), state.release)
+        if (intent == null) {
+            updateState.value = UpdateState.Failed("File update tidak ditemukan — unduh ulang.")
+            return
+        }
+        try {
+            getApplication<Application>().startActivity(intent)
+        } catch (_: Exception) {
+            updateState.value = UpdateState.Failed("Tidak bisa membuka installer sistem.")
+        }
+    }
+
+    /** Open the system page to grant "install unknown apps". */
+    fun openAppInstallSettings() {
+        try {
+            getApplication<Application>().startActivity(
+                AppUpdater.installSettingsIntent(getApplication()),
+            )
+        } catch (_: Exception) {
+            // No settings page on this device; the user can grant it
+            // from Pengaturan > Aplikasi > Sodium > Instal aplikasi tak dikenal.
         }
     }
 
