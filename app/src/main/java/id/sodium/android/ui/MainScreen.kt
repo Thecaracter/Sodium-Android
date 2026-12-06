@@ -77,7 +77,12 @@ fun MainScreen(
     var showInbox by remember { mutableStateOf(false) }
     var showDownloads by remember { mutableStateOf(false) }
     var showAgent by remember { mutableStateOf(false) }
+    var showUpdate by remember { mutableStateOf(false) }
     val agentRunning by viewModel.agentEngine.running.collectAsStateWithLifecycle()
+    val updateState by viewModel.updateState.collectAsStateWithLifecycle()
+    val updateAvailable = updateState is UpdateState.Available ||
+        updateState is UpdateState.ReadyToInstall ||
+        updateState is UpdateState.Downloading
 
     LaunchedEffect(
         uiState.notificationsEnabled,
@@ -92,6 +97,13 @@ fun MainScreen(
             viewModel.markNotificationPermissionAsked()
             onRequestNotificationPermission()
         }
+    }
+
+    // Automatic check only surfaces when an update IS available:
+    // show the dialog once per detected update, never when up to
+    // date and never again until a new check runs.
+    LaunchedEffect(updateState) {
+        if (updateState is UpdateState.Available) showUpdate = true
     }
 
     // PIN lock gates everything until unlocked (cold start only).
@@ -122,10 +134,14 @@ fun MainScreen(
             onMuteClick = { showMute = true },
             onInboxClick = { showInbox = true },
             onDownloadsClick = { showDownloads = true },
-            onCheckUpdate = { viewModel.openReleasesPage(context) },
+            onCheckUpdate = {
+                viewModel.checkAppUpdate()
+                showUpdate = true
+            },
             versionName = BuildConfig.VERSION_NAME,
             onAgentClick = { showAgent = true },
             agentRunning = agentRunning,
+            updateAvailable = updateAvailable,
         )
     }
 
@@ -216,6 +232,28 @@ fun MainScreen(
             onOpenSettings = {
                 showAgent = false
                 goSettings()
+            },
+        )
+    }
+    if (showUpdate) {
+        UpdateDialog(
+            state = updateState,
+            currentVersion = BuildConfig.VERSION_NAME,
+            onCheck = viewModel::checkAppUpdate,
+            onDownload = viewModel::downloadAppUpdate,
+            onCancelDownload = viewModel::cancelUpdateDownload,
+            onInstall = viewModel::startAppUpdateInstall,
+            onOpenInstallSettings = viewModel::openAppInstallSettings,
+            onOpenReleasesPage = { viewModel.openReleasesPage(context) },
+            onDismiss = {
+                showUpdate = false
+                // Dismissing the dialog keeps the topbar dot: the
+                // update is still available until installed.
+                if (updateState is UpdateState.UpToDate ||
+                    updateState is UpdateState.Failed
+                ) {
+                    viewModel.dismissUpdate()
+                }
             },
         )
     }

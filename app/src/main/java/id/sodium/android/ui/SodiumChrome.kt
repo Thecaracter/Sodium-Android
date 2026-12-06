@@ -201,6 +201,7 @@ fun SodiumTopBar(
     versionName: String,
     onAgentClick: () -> Unit = {},
     agentRunning: Boolean = false,
+    updateAvailable: Boolean = false,
 ) {
     val current = uiState.currentService
     val zoomPercent = ((current?.zoom ?: 1f) * 100f).toInt()
@@ -269,8 +270,18 @@ fun SodiumTopBar(
                 tint = if (agentRunning) NaAccent else NaMuted,
             )
         }
-        TextButton(onClick = onCheckUpdate, modifier = Modifier.height(30.dp)) {
-            Text("Cek update", color = NaMuted, fontSize = 12.sp)
+        Box {
+            TextButton(onClick = onCheckUpdate, modifier = Modifier.height(30.dp)) {
+                Text("Cek update", color = if (updateAvailable) NaAccent else NaMuted, fontSize = 12.sp)
+            }
+            if (updateAvailable) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .size(8.dp)
+                        .background(NaBadge, RoundedCornerShape(4.dp)),
+                )
+            }
         }
         Text(text = versionName, fontSize = 12.sp, color = NaMuted)
     }

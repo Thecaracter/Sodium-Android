@@ -101,6 +101,7 @@ fun SettingsScreen(
     val agentModelsError by viewModel.agentModelsError.collectAsStateWithLifecycle()
     val agentBotName by viewModel.agentBotName.collectAsStateWithLifecycle()
     val adblockStatus by viewModel.adblockUpdateStatus.collectAsStateWithLifecycle()
+    val updateState by viewModel.updateState.collectAsStateWithLifecycle()
     var apiBaseText by remember(agentConfig.apiBase) { mutableStateOf(agentConfig.apiBase) }
     var modelText by remember(agentConfig.model) { mutableStateOf(agentConfig.model) }
     var apiKeyText by remember { mutableStateOf("") }
@@ -612,6 +613,96 @@ fun SettingsScreen(
                 )
             }
             item {
+                SettingRow(
+                    title = "Periksa update otomatis",
+                    subtitle = "Diperiksa max 1x sehari saat app dibuka; hanya memberi tahu bila ada update — tidak pernah memaksa, tidak pernah mengunduh sendiri.",
+                    trailing = {
+                        Switch(
+                            checked = uiState.autoUpdateEnabled,
+                            onCheckedChange = viewModel::setAutoUpdateEnabled,
+                            colors = switchColors,
+                        )
+                    },
+                )
+            }
+            item {
+                // Real in-app update check (v0.2.0): the old button
+                // only opened the releases page in the browser.
+                val statusText = when (val s = updateState) {
+                    UpdateState.Idle -> if (uiState.updateLastCheck > 0L) {
+                        "Terakhir diperiksa: ${updateDateText(uiState.updateLastCheck)}."
+                    } else {
+                        "Belum pernah diperiksa di perangkat ini."
+                    }
+                    UpdateState.Checking -> "Memeriksa update…"
+                    is UpdateState.UpToDate -> "Sodium-Android sudah versi terbaru (v${s.latestVersion})."
+                    is UpdateState.Available -> "Update tersedia: v${s.release.displayVersion} " +
+                        "(${releaseDateText(s.release.publishedAt)})."
+                    is UpdateState.Failed -> s.message
+                    is UpdateState.NeedInstallPermission -> "Izin \"Instal aplikasi tak dikenal\" belum diberikan — buka pengaturan untuk mengaktifkannya."
+                    is UpdateState.Downloading -> "Mengunduh v${s.release.displayVersion}… " +
+                        (s.progress?.let { "${(it * 100).toInt()}%" } ?: "")
+                    is UpdateState.ReadyToInstall -> "Update v${s.release.displayVersion} siap dipasang."
+                }
+                Text(statusText, color = NaMuted, fontSize = 12.sp)
+            }
+            item {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(onClick = { viewModel.checkAppUpdate() }) {
+                        Text("Cek update", color = NaAccent)
+                    }
+                    when (val s = updateState) {
+                        is UpdateState.Available -> {
+                            Button(
+                                onClick = viewModel::downloadAppUpdate,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = NaAccent,
+                                    contentColor = NaOnAccent,
+                                ),
+                                shape = RoundedCornerShape(8.dp),
+                            ) { Text("Unduh & pasang", fontWeight = FontWeight.Bold, fontSize = 12.sp) }
+                        }
+                        is UpdateState.ReadyToInstall -> {
+                            Button(
+                                onClick = viewModel::startAppUpdateInstall,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = NaAccent,
+                                    contentColor = NaOnAccent,
+                                ),
+                                shape = RoundedCornerShape(8.dp),
+                            ) { Text("Pasang update", fontWeight = FontWeight.Bold, fontSize = 12.sp) }
+                        }
+                        is UpdateState.NeedInstallPermission -> {
+                            Button(
+                                onClick = viewModel::openAppInstallSettings,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = NaAccent,
+                                    contentColor = NaOnAccent,
+                                ),
+                                shape = RoundedCornerShape(8.dp),
+                            ) { Text("Buka pengaturan", fontWeight = FontWeight.Bold, fontSize = 12.sp) }
+                        }
+                        is UpdateState.Downloading -> {
+                            TextButton(onClick = viewModel::cancelUpdateDownload) {
+                                Text("Batalkan unduhan", color = NaText)
+                            }
+                        }
+                        else -> {}
+                    }
+                    TextButton(onClick = { viewModel.openReleasesPage(context) }) {
+                        Text("Halaman rilis", color = NaMuted)
+                    }
+                }
+            }
+            item {
+                Text(
+                    "Update menimpa aplikasi yang ada — tanpa uninstall dan tanpa menghapus data, jadi login dan layanan Anda tetap aman. " +
+                        "Pemasangan selalu meminta konfirmasi Anda di installer sistem.",
+                    color = NaMuted,
+                    fontSize = 12.sp,
+                )
+            }
+            item {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     TextButton(
                         onClick = {
@@ -622,14 +713,12 @@ fun SettingsScreen(
                             )
                         },
                     ) { Text("Kode sumber", color = NaAccent) }
-                    TextButton(onClick = { viewModel.openReleasesPage(context) }) {
-                        Text("Cek update", color = NaAccent)
-                    }
                 }
             }
             item {
                 Text(
-                    "Catatan: split view belum ada di Android; AI Agent dan Adblock YouTube ada di v0.2.0 (lihat CHANGELOG untuk statusnya).",
+                    "Catatan: split view belum ada di Android; AI Agent dan Adblock YouTube ada di v0.2.0 (lihat CHANGELOG untuk statusnya). " +
+                        "Update di dalam app memakai GitHub Releases — update Play Store (AppUpdateManager) baru berlaku bila app sudah ada di Play Store.",
                     color = NaMuted,
                     fontSize = 12.sp,
                 )
@@ -677,6 +766,14 @@ fun SettingsScreen(
 private fun SectionTitle(text: String) {
     Text(text, color = NaText, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
 }
+
+/** "2026-12-06" from an ISO timestamp, or the raw string when short. */
+private fun releaseDateText(iso: String): String =
+    if (iso.length >= 10) iso.substring(0, 10) else iso.ifBlank { "tanggal tidak diketahui" }
+
+/** "6 Des 2026 07:54" from epoch-ms. */
+private fun updateDateText(epochMs: Long): String =
+    SimpleDateFormat("d MMM yyyy HH:mm", Locale("id")).format(Date(epochMs))
 
 @Composable
 private fun sodiumFieldColors() = OutlinedTextFieldDefaults.colors(
