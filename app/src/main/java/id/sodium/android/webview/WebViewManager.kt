@@ -3,9 +3,12 @@ package id.sodium.android.webview
 import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.net.Uri
 import android.os.Looper
 import android.os.SystemClock
+import android.print.PrintManager
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -13,6 +16,12 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import id.sodium.android.model.Service
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import java.io.ByteArrayOutputStream
+import kotlin.coroutines.resume
 
 /**
  * Owns one long-lived [WebView] per service (Sodium model: a WebView per
@@ -55,12 +64,46 @@ class WebViewManager(context: Context) {
     private val webViews = mutableMapOf<String, WebView>()
     private val titleCallbacks = mutableMapOf<String, (String) -> Unit>()
     private val registry = LazyWebViewRegistry()
+    private val servicesById = mutableMapOf<String, Service>()
 
     /** Called when a page starts a download (url, guessed file name, content length or -1). */
     var onDownload: ((url: String, fileName: String, contentLength: Long) -> Unit)? = null
 
     /** Ids that must never be evicted (pinned services) — set by the ViewModel. */
     var pinnedIds: Set<String> = emptySet()
+
+    /**
+     * Adblock config — set by the ViewModel from Settings + services:
+     * global switch + ids of services that opted in. The script text
+     * is the downloaded one when set, else the bundled v1.1.0 copy
+     * from assets (loaded lazily, cached).
+     */
+    var adblockEnabled: Boolean = true
+    var adblockServiceIds: Set<String> = emptySet()
+    var adblockDownloadedScript: String? = null
+    private var bundledAdblockScript: String? = null
+
+    private fun adblockScriptText(): String? {
+        adblockDownloadedScript?.takeIf { it.isNotBlank() }?.let { return it }
+        bundledAdblockScript?.let { return it }
+        return try {
+            appContext.assets.open("adblock/youtube.js").bufferedReader().use { it.readText() }
+                .also { bundledAdblockScript = it }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /** Inject the YouTube adblock script into [id] if it qualifies — no-op otherwise. */
+    fun injectAdblock(id: String) {
+        check(Looper.myLooper() == Looper.getMainLooper()) {
+            "WebViewManager.injectAdblock must be called on the main thread"
+        }
+        val service = servicesById[id] ?: return
+        if (!adblockEnabled || id !in adblockServiceIds || !Adblock.isYouTubeService(service)) return
+        val script = adblockScriptText() ?: return
+        webViews[id]?.evaluateJavascript(script, null)
+    }
 
     /** Ids of WebViews that currently exist (created, not yet destroyed). */
     val createdIds: Set<String>
@@ -75,6 +118,7 @@ class WebViewManager(context: Context) {
             "WebViewManager.getOrCreate must be called on the main thread"
         }
         titleCallbacks[service.id] = onTitle
+        servicesById[service.id] = service
         if (registry.request(service.id, nowMs())) {
             val webView = createWebView(service, onTitle)
             webViews[service.id] = webView
@@ -159,6 +203,11 @@ class WebViewManager(context: Context) {
         webViews[id]?.reload()
     }
 
+    /** Load a URL in an existing WebView (agent `navigate`). */
+    suspend fun loadUrl(id: String, url: String) = withContext(Dispatchers.Main) {
+        webViews[id]?.loadUrl(url)
+    }
+
     /**
      * Sets the active service's zoom (desktop per-service zoom).
      * Implemented with `WebSettings.textZoom` (percent) — the supported
@@ -181,6 +230,7 @@ class WebViewManager(context: Context) {
         val webView = webViews.remove(id) ?: return
         registry.remove(id)
         titleCallbacks.remove(id)
+        servicesById.remove(id)
         webView.stopLoading()
         webView.destroy()
     }
@@ -192,10 +242,81 @@ class WebViewManager(context: Context) {
         val all = webViews.values.toList()
         webViews.clear()
         titleCallbacks.clear()
+        servicesById.clear()
         registry.clear()
         for (webView in all) {
             webView.stopLoading()
             webView.destroy()
+        }
+    }
+
+    // --- AI Agent hooks (desktop agent.rs: eval_service_js / capture) ---
+    //
+    // All of these switch to the main thread themselves, so the agent
+    // engine can call them from a background coroutine. They only ever
+    // touch the WebView the caller names; the engine restricts tools
+    // to the *active* service (no background-WebView scraping).
+
+    /** Current URL + title of a WebView, or null when it does not exist. */
+    fun currentUrlAndTitle(id: String): Pair<String, String>? {
+        val webView = webViews[id] ?: return null
+        return (webView.url ?: "") to (webView.title ?: "")
+    }
+
+    /**
+     * Evaluate JS in a WebView and return the raw result string (the
+     * value `evaluateJavascript` hands back: JSON-quoted for strings,
+     * "null" for null). Returns null on timeout or when the WebView
+     * does not exist. A paused WebView's JS does not run — callers
+     * must only eval the active service.
+     */
+    suspend fun evalJs(id: String, js: String, timeoutMs: Long = 15_000L): String? =
+        withContext(Dispatchers.Main) {
+            val webView = webViews[id] ?: return@withContext null
+            withTimeoutOrNull(timeoutMs) {
+                suspendCancellableCoroutine { cont ->
+                    try {
+                        webView.evaluateJavascript(js) { result ->
+                            if (cont.isActive) cont.resume(result)
+                        }
+                    } catch (_: Exception) {
+                        if (cont.isActive) cont.resume(null)
+                    }
+                }
+            }
+        }
+
+    /** Capture the visible area of a WebView as PNG bytes, or null. */
+    suspend fun screenshotPng(id: String): ByteArray? = withContext(Dispatchers.Main) {
+        val webView = webViews[id] ?: return@withContext null
+        try {
+            val width = webView.width.coerceAtMost(2048)
+            val height = webView.height.coerceAtMost(4096)
+            if (width <= 0 || height <= 0) return@withContext null
+            val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(bitmap)
+            webView.draw(canvas)
+            val out = ByteArrayOutputStream()
+            bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+            bitmap.recycle()
+            out.toByteArray()
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /** Open the Android print dialog for a WebView (agent print_page). */
+    suspend fun printService(id: String): Boolean = withContext(Dispatchers.Main) {
+        val webView = webViews[id] ?: return@withContext false
+        val service = servicesById[id]
+        try {
+            val printManager =
+                appContext.getSystemService(Context.PRINT_SERVICE) as PrintManager
+            val adapter = webView.createPrintDocumentAdapter("Sodium - ${service?.name ?: id}")
+            printManager.print("Sodium - ${service?.name ?: id}", adapter, null)
+            true
+        } catch (_: Exception) {
+            false
         }
     }
 
@@ -265,6 +386,11 @@ class WebViewManager(context: Context) {
 
                 override fun onPageFinished(view: WebView?, url: String?) {
                     view?.evaluateJavascript(TITLE_OBSERVER_JS, null)
+                    // YouTube Adblock: inject on every (re)load of a
+                    // qualifying service. YouTube is a SPA — the script's
+                    // own MutationObserver + interval covers in-app
+                    // navigations after this first injection.
+                    view?.let { injectAdblock(service.id) }
                 }
             }
         }

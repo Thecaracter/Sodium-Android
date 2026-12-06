@@ -14,6 +14,13 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import id.sodium.android.SodiumApplication
+import id.sodium.android.agent.AgentEngine
+import id.sodium.android.agent.AgentToolHost
+import id.sodium.android.agent.HttpTransport
+import id.sodium.android.agent.LlmClient
+import id.sodium.android.agent.MemoryEntry
+import id.sodium.android.agent.TelegramApi
+import id.sodium.android.agent.TelegramPollerService
 import id.sodium.android.model.DownloadRecord
 import id.sodium.android.model.MuteLogic
 import id.sodium.android.model.PinLock
@@ -21,13 +28,17 @@ import id.sodium.android.model.Service
 import id.sodium.android.model.ServiceJson
 import id.sodium.android.notifications.AppLifecycle
 import id.sodium.android.notifications.UnreadNotifier
+import id.sodium.android.webview.Adblock
 import id.sodium.android.webview.UnreadParser
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /** One unread-message event for the Inbox drawer (desktop parity). */
 data class InboxItem(
@@ -55,6 +66,9 @@ data class MainUiState(
     val unlocked: Boolean = false,
     val inboxItems: List<InboxItem> = emptyList(),
     val downloads: List<DownloadRecord> = emptyList(),
+    val adblockEnabled: Boolean = true,
+    val adblockVersion: String = "1.1.0",
+    val adblockLastCheck: Long = 0L,
 ) {
     val currentService: Service? get() = enabledServices.find { it.id == currentServiceId }
     val totalUnread: Int get() = unread.values.sum()
@@ -62,11 +76,59 @@ data class MainUiState(
     val isLocked: Boolean get() = pinSet && !unlocked
 }
 
+/** Agent settings as shown in Settings → Agent (secrets never leave this as plaintext). */
+data class AgentConfigUi(
+    val enabled: Boolean = false,
+    val apiBase: String = "",
+    val model: String = "",
+    val apiKeySet: Boolean = false,
+    val tgTokenSet: Boolean = false,
+    val tgChatId: Long? = null,
+    val memories: List<MemoryEntry> = emptyList(),
+)
+
 class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val sodiumApplication = application as SodiumApplication
     private val repository = sodiumApplication.settingsRepository
     private val webViewManager = sodiumApplication.webViewManager
+    private val secretCodec = sodiumApplication.secretCodec
+
+    /** The process-scoped agent engine (shared with the Telegram poller). */
+    val agentEngine: AgentEngine get() = sodiumApplication.agentEngine
+
+    val agentConfig: StateFlow<AgentConfigUi> = combine(
+        repository.agentEnabled,
+        repository.agentApiBase,
+        repository.agentModel,
+        repository.agentApiKeyEnc,
+        repository.agentTgTokenEnc,
+        repository.agentTgChatId,
+        repository.agentMemories,
+    ) { flows ->
+        @Suppress("UNCHECKED_CAST")
+        AgentConfigUi(
+            enabled = flows[0] as Boolean,
+            apiBase = flows[1] as String,
+            model = flows[2] as String,
+            apiKeySet = (flows[3] as String).isNotBlank(),
+            tgTokenSet = (flows[4] as String).isNotBlank(),
+            tgChatId = (flows[5] as String).toLongOrNull(),
+            memories = flows[6] as List<MemoryEntry>,
+        )
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000),
+        initialValue = AgentConfigUi(),
+    )
+
+    /** Models fetched from GET {base}/models, and the last fetch error. */
+    val agentModels = MutableStateFlow<List<String>>(emptyList())
+    val agentModelsError = MutableStateFlow<String?>(null)
+    val agentBotName = MutableStateFlow<String?>(null)
+
+    /** Last Adblock update check result (shown in Settings → Adblock). */
+    val adblockUpdateStatus = MutableStateFlow<String?>(null)
 
     // Starts empty on purpose: the first combine emission must resolve to
     // the last-used service from DataStore, not to a default. On a fresh
@@ -95,6 +157,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         hasNotificationPermissionFlow,
         unlockedFlow,
         inboxFlow,
+        repository.adblockEnabled,
+        repository.adblockVersion,
+        repository.adblockLastCheck,
     ) { flows ->
         @Suppress("UNCHECKED_CAST")
         val services = flows[0] as List<Service>
@@ -112,6 +177,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val hasNotificationPermission = flows[12] as Boolean
         val unlocked = flows[13] as Boolean
         val inboxItems = flows[14] as List<InboxItem>
+        val adblockEnabled = flows[15] as Boolean
+        val adblockVersion = flows[16] as String
+        val adblockLastCheck = flows[17] as Long
 
         val enabledServices = services.filter { it.enabled }
         // Only restore the last-used service; never invent one. "" means
@@ -141,6 +209,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             unlocked = unlocked,
             inboxItems = inboxItems,
             downloads = downloads,
+            adblockEnabled = adblockEnabled,
+            adblockVersion = adblockVersion,
+            adblockLastCheck = adblockLastCheck,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -164,6 +235,79 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             repository.services.collect { services ->
                 webViewManager.pinnedIds = services.filter { it.pinned }.map { it.id }.toSet()
+            }
+        }
+    }
+
+    // --- AI Agent host + Adblock sync ---
+
+    private val agentToolHost = object : AgentToolHost {
+        override suspend fun activeService(): Service? = uiState.value.currentService
+        override suspend fun allServices(): List<Service> = uiState.value.services
+        override suspend fun selectService(id: String) {
+            withContext(Dispatchers.Main) { this@MainViewModel.selectService(id) }
+        }
+        override suspend fun evalJs(serviceId: String, js: String): String? =
+            webViewManager.evalJs(serviceId, js)
+        override suspend fun loadUrl(serviceId: String, url: String) {
+            webViewManager.loadUrl(serviceId, url)
+        }
+        override suspend fun screenshot(serviceId: String): ByteArray? =
+            webViewManager.screenshotPng(serviceId)
+        override suspend fun printService(serviceId: String): Boolean =
+            webViewManager.printService(serviceId)
+        override fun isLocked(): Boolean = uiState.value.isLocked
+    }
+
+    init {
+        agentEngine.toolHost = agentToolHost
+        // Adblock config -> WebViewManager, kept in step with Settings.
+        viewModelScope.launch {
+            repository.adblockEnabled.collect { enabled ->
+                webViewManager.adblockEnabled = enabled
+                reinjectAdblock()
+            }
+        }
+        viewModelScope.launch {
+            repository.adblockScript.collect { script ->
+                webViewManager.adblockDownloadedScript = script.ifBlank { null }
+                reinjectAdblock()
+            }
+        }
+        viewModelScope.launch {
+            repository.services.collect { services ->
+                webViewManager.adblockServiceIds =
+                    services.filter { it.adblock }.map { it.id }.toSet()
+                reinjectAdblock()
+            }
+        }
+        // Telegram poller follows agent enable + token.
+        viewModelScope.launch {
+            repository.agentEnabled.collect { updateTelegramService() }
+        }
+        viewModelScope.launch {
+            repository.agentTgTokenEnc.collect { updateTelegramService() }
+        }
+    }
+
+    private fun reinjectAdblock() {
+        // viewModelScope runs on Main, so injectAdblock's main-thread
+        // check holds; only live YouTube WebViews qualify.
+        for (id in webViewManager.createdIds) {
+            webViewManager.injectAdblock(id)
+        }
+    }
+
+    private fun updateTelegramService() {
+        viewModelScope.launch {
+            val enabled = repository.agentEnabled.first()
+            val tokenSet = repository.agentTgTokenEnc.first().isNotBlank()
+            val context: Context = getApplication()
+            val intent = Intent(context, TelegramPollerService::class.java)
+            if (enabled && tokenSet) {
+                ContextCompat.startForegroundService(context, intent)
+            } else {
+                context.stopService(intent)
             }
         }
     }
@@ -365,18 +509,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val salt = PinLock.generateSalt()
         viewModelScope.launch { repository.setPin(salt, PinLock.hash(pin, salt)) }
         unlockedFlow.value = true
+        sodiumApplication.agentUnlocked = true
         return true
     }
 
     fun clearPin() {
         viewModelScope.launch { repository.setPin(null, null) }
         unlockedFlow.value = true
+        sodiumApplication.agentUnlocked = true
     }
 
     fun unlock(pin: String): Boolean {
         // Salt/hash are read from the latest values held in the ViewModel.
         val ok = PinLock.verify(pin, currentPinSalt, currentPinHash)
-        if (ok) unlockedFlow.value = true
+        if (ok) {
+            unlockedFlow.value = true
+            sodiumApplication.agentUnlocked = true
+        }
         return ok
     }
 
@@ -440,6 +589,164 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             Uri.parse("https://github.com/Thecaracter/Sodium-Android/releases"),
         ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
         context.startActivity(intent)
+    }
+
+    // --- AI Agent (panel + Settings → Agent) ---
+
+    fun sendAgentMessage(text: String) {
+        agentEngine.send(text, "panel")
+    }
+
+    fun abortAgent() {
+        agentEngine.abort()
+    }
+
+    fun answerAgentConfirm(id: String, approved: Boolean) {
+        agentEngine.answerConfirm(id, approved)
+    }
+
+    fun clearAgentHistory() {
+        agentEngine.clearHistory()
+    }
+
+    fun deleteAgentMemory(id: String) {
+        viewModelScope.launch { agentEngine.deleteMemory(id) }
+    }
+
+    fun clearAgentMemories() {
+        viewModelScope.launch { agentEngine.deleteAllMemories() }
+    }
+
+    fun setAgentEnabled(enabled: Boolean) {
+        viewModelScope.launch { repository.setAgentEnabled(enabled) }
+    }
+
+    fun setAgentApiBase(base: String) {
+        viewModelScope.launch { repository.setAgentApiBase(base) }
+    }
+
+    /** Encrypt + store the LLM API key. False when encryption failed (KeyStore unavailable). */
+    fun setAgentApiKey(key: String): Boolean {
+        val trimmed = key.trim()
+        if (trimmed.isEmpty()) {
+            viewModelScope.launch { repository.setAgentApiKeyEnc("") }
+            return true
+        }
+        val encrypted = try {
+            secretCodec.encrypt(trimmed)
+        } catch (_: Exception) {
+            return false
+        }
+        viewModelScope.launch { repository.setAgentApiKeyEnc(encrypted) }
+        return true
+    }
+
+    fun setAgentModel(model: String) {
+        viewModelScope.launch { repository.setAgentModel(model) }
+    }
+
+    fun fetchAgentModels() {
+        agentModelsError.value = null
+        viewModelScope.launch(Dispatchers.IO) {
+            val config = try {
+                agentEngine.configSnapshot()
+            } catch (e: Exception) {
+                agentModelsError.value = "Gagal membaca konfigurasi: ${e.message}"
+                return@launch
+            }
+            if (config.apiBase.isBlank() || config.apiKey.isBlank()) {
+                agentModelsError.value = "Isi API Base URL dan API Key dulu."
+                return@launch
+            }
+            try {
+                agentModels.value = LlmClient.fetchModels(config.apiBase, config.apiKey)
+                if (agentModels.value.isEmpty()) {
+                    agentModelsError.value = "Tidak ada model chat di endpoint ini."
+                }
+            } catch (e: Exception) {
+                agentModelsError.value = "Gagal memuat model: ${e.message ?: e.javaClass.simpleName}"
+            }
+        }
+    }
+
+    /** Encrypt + store the Telegram bot token. False when encryption failed. */
+    fun setAgentTgToken(token: String): Boolean {
+        val trimmed = token.trim()
+        if (trimmed.isEmpty()) {
+            viewModelScope.launch { repository.setAgentTgTokenEnc("") }
+            return true
+        }
+        val encrypted = try {
+            secretCodec.encrypt(trimmed)
+        } catch (_: Exception) {
+            return false
+        }
+        viewModelScope.launch { repository.setAgentTgTokenEnc(encrypted) }
+        refreshAgentBotName()
+        return true
+    }
+
+    fun refreshAgentBotName() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val config = try {
+                agentEngine.configSnapshot()
+            } catch (_: Exception) {
+                return@launch
+            }
+            if (config.tgToken.isBlank()) {
+                agentBotName.value = null
+                return@launch
+            }
+            agentBotName.value = TelegramApi.getMe(config.tgToken)
+        }
+    }
+
+    /** Unbind the owner chat (the next /start binds a new one). Token is kept. */
+    fun unbindAgentTelegram() {
+        viewModelScope.launch { repository.setAgentTgChatId("") }
+    }
+
+    // --- Adblock (Settings → Adblock) ---
+
+    fun setAdblockEnabled(enabled: Boolean) {
+        viewModelScope.launch { repository.setAdblockEnabled(enabled) }
+    }
+
+    fun toggleServiceAdblock(id: String, enabled: Boolean) {
+        viewModelScope.launch {
+            repository.saveServices(
+                uiState.value.services.map { if (it.id == id) it.copy(adblock = enabled) else it },
+            )
+        }
+    }
+
+    /**
+     * Check the repo manifest for a newer adblock script (desktop
+     * behaviour: periodic check + manual button). Downloads only when
+     * the manifest version is newer; the bundled script stays the
+     * fallback. Result lands in [adblockUpdateStatus].
+     */
+    fun checkAdblockUpdate() {
+        adblockUpdateStatus.value = "Memeriksa update…"
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val currentVersion = repository.adblockVersion.first()
+                val manifest = HttpTransport.get(Adblock.MANIFEST_URL, emptyMap())
+                val latest = Adblock.parseManifestVersion(manifest)
+                repository.setAdblockLastCheck(System.currentTimeMillis())
+                if (latest == null) {
+                    adblockUpdateStatus.value = "Gagal membaca manifest adblock."
+                } else if (Adblock.versionNewer(latest, currentVersion)) {
+                    val script = HttpTransport.get(Adblock.SCRIPT_URL, emptyMap())
+                    repository.saveAdblockScript(script, latest)
+                    adblockUpdateStatus.value = "Adblock YouTube diperbarui ke v$latest."
+                } else {
+                    adblockUpdateStatus.value = "Adblock YouTube sudah versi terbaru (v$currentVersion)."
+                }
+            } catch (_: Exception) {
+                adblockUpdateStatus.value = "Gagal memeriksa update adblock — periksa koneksi internet."
+            }
+        }
     }
 
     // --- WebView plumbing (unchanged from Fase 1) ---

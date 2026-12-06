@@ -10,11 +10,16 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import id.sodium.android.agent.AgentChatMessage
+import id.sodium.android.agent.AgentHistory
+import id.sodium.android.agent.AgentMemory
+import id.sodium.android.agent.MemoryEntry
 import id.sodium.android.model.DownloadJson
 import id.sodium.android.model.DownloadRecord
 import id.sodium.android.model.Service
 import id.sodium.android.model.ServiceJson
 import id.sodium.android.model.Services
+import id.sodium.android.webview.Adblock
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
@@ -47,6 +52,23 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
         val pinSalt = stringPreferencesKey("pin_salt")
         val pinHash = stringPreferencesKey("pin_hash")
         val downloadsJson = stringPreferencesKey("downloads_json")
+        // Adblock (desktop: sodium.ytAdblock*). Global default ON like
+        // desktop; per-service opt-in lives on Service.adblock.
+        val adblockEnabled = booleanPreferencesKey("adblock_enabled")
+        val adblockScript = stringPreferencesKey("adblock_script")
+        val adblockVersion = stringPreferencesKey("adblock_version")
+        val adblockLastCheck = longPreferencesKey("adblock_last_check")
+        // AI Agent (desktop: sodium.agent.*). Secrets are stored
+        // ENCRYPTED (AndroidKeyStore, see SecretCodec) — never plaintext.
+        val agentEnabled = booleanPreferencesKey("agent_enabled")
+        val agentApiBase = stringPreferencesKey("agent_api_base")
+        val agentApiKeyEnc = stringPreferencesKey("agent_api_key_enc")
+        val agentModel = stringPreferencesKey("agent_model")
+        val agentTgTokenEnc = stringPreferencesKey("agent_tg_token_enc")
+        val agentTgChatId = stringPreferencesKey("agent_tg_chat_id")
+        val agentMemoriesJson = stringPreferencesKey("agent_memories_json")
+        val agentHistoryJson = stringPreferencesKey("agent_history_json")
+        val tgOffset = longPreferencesKey("tg_offset")
         /**
          * Onboarding flag (v0.2.0 fix, user report 2026-12-06): true once
          * the user has added his first service or explicitly tapped
@@ -143,6 +165,24 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
         DownloadJson.decode(preferences[PreferencesKeys.downloadsJson])
     }
 
+    /** Global Adblock switch — default ON, like desktop. */
+    val adblockEnabled: Flow<Boolean> = dataStore.data.map { preferences ->
+        preferences[PreferencesKeys.adblockEnabled] ?: true
+    }
+
+    /** Downloaded adblock script (empty = use the bundled v1.1.0). */
+    val adblockScript: Flow<String> = dataStore.data.map { preferences ->
+        preferences[PreferencesKeys.adblockScript] ?: ""
+    }
+
+    val adblockVersion: Flow<String> = dataStore.data.map { preferences ->
+        preferences[PreferencesKeys.adblockVersion] ?: Adblock.VERSION
+    }
+
+    val adblockLastCheck: Flow<Long> = dataStore.data.map { preferences ->
+        preferences[PreferencesKeys.adblockLastCheck] ?: 0L
+    }
+
     suspend fun saveServices(services: List<Service>) {
         dataStore.edit { preferences ->
             preferences[PreferencesKeys.servicesJson] = ServiceJson.encode(services)
@@ -223,5 +263,107 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
         dataStore.edit { preferences ->
             preferences[PreferencesKeys.downloadsJson] = DownloadJson.encode(records)
         }
+    }
+
+    suspend fun setAdblockEnabled(enabled: Boolean) {
+        dataStore.edit { preferences ->
+            preferences[PreferencesKeys.adblockEnabled] = enabled
+        }
+    }
+
+    /** Store a downloaded script ("" clears back to the bundled copy). */
+    suspend fun saveAdblockScript(script: String, version: String) {
+        dataStore.edit { preferences ->
+            preferences[PreferencesKeys.adblockScript] = script
+            preferences[PreferencesKeys.adblockVersion] = version
+            preferences[PreferencesKeys.adblockLastCheck] = System.currentTimeMillis()
+        }
+    }
+
+    suspend fun setAdblockLastCheck(nowMs: Long) {
+        dataStore.edit { preferences ->
+            preferences[PreferencesKeys.adblockLastCheck] = nowMs
+        }
+    }
+
+    // --- AI Agent ---
+
+    val agentEnabled: Flow<Boolean> = dataStore.data.map { preferences ->
+        preferences[PreferencesKeys.agentEnabled] ?: false
+    }
+
+    val agentApiBase: Flow<String> = dataStore.data.map { preferences ->
+        preferences[PreferencesKeys.agentApiBase] ?: ""
+    }
+
+    /** Encrypted LLM API key (empty = not set). Never log this value. */
+    val agentApiKeyEnc: Flow<String> = dataStore.data.map { preferences ->
+        preferences[PreferencesKeys.agentApiKeyEnc] ?: ""
+    }
+
+    val agentModel: Flow<String> = dataStore.data.map { preferences ->
+        preferences[PreferencesKeys.agentModel] ?: ""
+    }
+
+    /** Encrypted Telegram bot token (empty = not set). Never log this value. */
+    val agentTgTokenEnc: Flow<String> = dataStore.data.map { preferences ->
+        preferences[PreferencesKeys.agentTgTokenEnc] ?: ""
+    }
+
+    /** Owner chat id bound on first /start ("" = not bound yet). */
+    val agentTgChatId: Flow<String> = dataStore.data.map { preferences ->
+        preferences[PreferencesKeys.agentTgChatId] ?: ""
+    }
+
+    val agentMemories: Flow<List<MemoryEntry>> = dataStore.data.map { preferences ->
+        AgentMemory.decode(preferences[PreferencesKeys.agentMemoriesJson])
+    }
+
+    val agentHistoryJson: Flow<String> = dataStore.data.map { preferences ->
+        preferences[PreferencesKeys.agentHistoryJson] ?: ""
+    }
+
+    val tgOffset: Flow<Long> = dataStore.data.map { preferences ->
+        preferences[PreferencesKeys.tgOffset] ?: 0L
+    }
+
+    suspend fun setAgentEnabled(enabled: Boolean) {
+        dataStore.edit { preferences -> preferences[PreferencesKeys.agentEnabled] = enabled }
+    }
+
+    suspend fun setAgentApiBase(base: String) {
+        dataStore.edit { preferences -> preferences[PreferencesKeys.agentApiBase] = base.trim() }
+    }
+
+    suspend fun setAgentApiKeyEnc(encrypted: String) {
+        dataStore.edit { preferences -> preferences[PreferencesKeys.agentApiKeyEnc] = encrypted }
+    }
+
+    suspend fun setAgentModel(model: String) {
+        dataStore.edit { preferences -> preferences[PreferencesKeys.agentModel] = model.trim() }
+    }
+
+    suspend fun setAgentTgTokenEnc(encrypted: String) {
+        dataStore.edit { preferences -> preferences[PreferencesKeys.agentTgTokenEnc] = encrypted }
+    }
+
+    suspend fun setAgentTgChatId(chatId: String) {
+        dataStore.edit { preferences -> preferences[PreferencesKeys.agentTgChatId] = chatId }
+    }
+
+    suspend fun saveAgentMemories(memories: List<MemoryEntry>) {
+        dataStore.edit { preferences ->
+            preferences[PreferencesKeys.agentMemoriesJson] = AgentMemory.encode(memories)
+        }
+    }
+
+    suspend fun saveAgentHistory(messages: List<AgentChatMessage>) {
+        dataStore.edit { preferences ->
+            preferences[PreferencesKeys.agentHistoryJson] = AgentHistory.encode(messages)
+        }
+    }
+
+    suspend fun setTgOffset(offset: Long) {
+        dataStore.edit { preferences -> preferences[PreferencesKeys.tgOffset] = offset }
     }
 }
